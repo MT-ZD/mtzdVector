@@ -28,7 +28,7 @@ enum Slot {
 
 /// Where a dragged layer lands.
 #[derive(Clone, Copy, PartialEq)]
-enum Drop {
+pub(crate) enum Drop {
     /// Above / below this shape (any depth), in this section.
     Above(u64, Option<u64>),
     Below(u64, Option<u64>),
@@ -81,9 +81,9 @@ fn drop_target(slots: &[(Slot, egui::Rect)], y: f32) -> Option<(Drop, Marker)> {
     })
 }
 
-/// Apply a layer drop: move the shape into the target artboard (shifting its
-/// geometry) and restack it.
-fn drop_layer(app: &mut App, sections: &[(Option<u64>, Vec<u64>)], id: u64, from: Option<u64>, to: Drop) {
+/// Apply a layer drop: put the shape in the target artboard (or group) and
+/// restack it, never moving it. `from` is the section its row was listed in.
+pub(crate) fn drop_layer(app: &mut App, sections: &[(Option<u64>, Vec<u64>)], id: u64, from: Option<u64>, to: Drop) {
     if matches!(to, Drop::Above(x, _) | Drop::Below(x, _) | Drop::Into(x, _) if x == id) {
         return;
     }
@@ -93,6 +93,7 @@ fn drop_layer(app: &mut App, sections: &[(Option<u64>, Vec<u64>)], id: u64, from
         Drop::Into(..) => true,
         _ => false,
     };
+    let mut checkpointed = false;
     if nested_target || app.doc.parent_of(id).is_some() {
         // An instance can't go inside its own main component.
         let dest = match to {
@@ -106,26 +107,45 @@ fn drop_layer(app: &mut App, sections: &[(Option<u64>, Vec<u64>)], id: u64, from
             return;
         }
         app.checkpoint("");
-        let ok = match to {
-            Drop::Into(g, _) => app.doc.move_into(id, Some(g), usize::MAX),
-            Drop::Above(x, _) => app.doc.move_beside(id, x, true),
-            Drop::Below(x, _) => app.doc.move_beside(id, x, false),
-            Drop::Top(_) | Drop::Bottom(_) => app.doc.move_into(id, None, if matches!(to, Drop::Top(_)) { usize::MAX } else { 0 }),
-        };
-        if ok {
+        checkpointed = true;
+        if nested_target {
+            let ok = match to {
+                Drop::Into(g, _) => app.doc.move_into(id, Some(g), usize::MAX),
+                Drop::Above(x, _) => app.doc.move_beside(id, x, true),
+                Drop::Below(x, _) => app.doc.move_beside(id, x, false),
+                Drop::Top(_) | Drop::Bottom(_) => false,
+            };
+            if !ok {
+                return;
+            }
             app.dirty = true;
             app.layout_key = None;
+            // Nested: it belongs where its top-level group does.
+            if let Some(s) = app.doc.get_mut(id) {
+                s.home = None;
+            }
             if let Drop::Into(g, _) = to {
                 let name = app.doc.get(g).map(|s| s.name.clone()).unwrap_or_default();
                 app.notify(format!("Moved into {name}"));
             }
+            return;
         }
-        return;
+        // Out of its group onto an artboard (or the canvas): it becomes a
+        // top-level layer, then lands like one.
+        if !app.doc.move_into(id, None, usize::MAX) {
+            return;
+        }
+        app.dirty = true;
+        app.layout_key = None;
     }
     let members: Vec<u64> = sections.iter().find(|s| s.0 == to.section()).map(|s| s.1.iter().copied().filter(|x| *x != id).collect()).unwrap_or_default();
     let before = (app.doc.index_of(id), from);
-    app.checkpoint("");
-    let moved = app.move_to_artboard(id, from, to.section());
+    if !checkpointed {
+        app.checkpoint("");
+    }
+    // The geometry stays put: the layer is pinned to the artboard instead.
+    let moved = from != to.section();
+    set_home(app, id, to.section());
     // Members are listed top-most first.
     match to {
         Drop::Above(x, _) => app.doc.move_next_to(id, x, true),
@@ -154,6 +174,18 @@ fn drop_layer(app: &mut App, sections: &[(Option<u64>, Vec<u64>)], id: u64, from
             Some(n) => format!("Moved into {n}"),
             None => "Moved out of the artboard".to_string(),
         });
+    }
+}
+
+/// Make top-level shape `id` belong to artboard `to` (None: the canvas)
+/// without moving it: pinned when it isn't over that artboard.
+fn set_home(app: &mut App, id: u64, to: Option<u64>) {
+    let Some(s) = app.doc.get(id).cloned() else { return };
+    let home = (app.artboard_under(&s) != to).then(|| to.unwrap_or(crate::document::NO_ARTBOARD));
+    if s.home != home
+        && let Some(s) = app.doc.get_mut(id)
+    {
+        s.home = home;
     }
 }
 
@@ -334,7 +366,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if shown.as_ref().is_some_and(|set| !set.contains(&s.id)) {
             continue;
         }
-        let sec = app.cache.update(s, &mut app.fonts).bounds.and_then(|b| app.doc.member_of(b)).map(|a| a.id);
+        let b = app.cache.update(s, &mut app.fonts).bounds;
+        let sec = app.doc.home_of(s, b);
         if let Some(k) = sections.iter().position(|e| e.0 == sec) {
             sections[k].1.push(s.id);
             section_idx[k].push(i);
@@ -561,7 +594,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             if ui.input(|i| i.pointer.any_released()) {
                 if let Some((t, _)) = target {
-                    let from = slots.iter().find_map(|(s, _)| if let Slot::Row(i, sec, _, _) = s { (*i == drag_id).then_some(*sec) } else { None }).flatten();
+                    // The section each row was listed in.
+                    let section_of = |id: u64| slots.iter().find_map(|(s, _)| if let Slot::Row(i, sec, _, _) = s { (*i == id).then_some(*sec) } else { None });
+                    let from = section_of(drag_id).flatten();
                     // A selected row drags the whole selection along (top-most first).
                     let mut ids = if app.selection.contains(&drag_id) { app.selection.clone() } else { vec![drag_id] };
                     ids.sort_by_key(|i| std::cmp::Reverse(app.doc.order_key(*i)));
@@ -571,6 +606,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ids.reverse();
                     }
                     for id in ids {
+                        let from = section_of(id).unwrap_or(from);
                         drop_layer(app, &sections, id, from, t);
                     }
                 }

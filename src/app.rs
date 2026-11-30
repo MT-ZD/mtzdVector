@@ -327,7 +327,6 @@ pub struct App {
     /// identity check for pastes coming back from the system clipboard).
     pub clipboard: Option<clipboard::Payload>,
     pub clipboard_svg: String,
-    pub paste_count: u32,
     pub style_clip: Option<StyleClip>,
     pub canvas_rect: egui::Rect,
     /// Window size last frame, to follow resizes.
@@ -495,7 +494,6 @@ impl App {
             font_picker: FontPicker { open: false, search: String::new(), source: FontSource::All, category: "All".into() },
             clipboard: None,
             clipboard_svg: String::new(),
-            paste_count: 0,
             style_clip: None,
             canvas_rect: egui::Rect::NOTHING,
             window_size: egui::Vec2::ZERO,
@@ -798,7 +796,6 @@ impl App {
         let n = payload.shapes.len();
         self.clipboard = Some(payload);
         self.clipboard_svg = svg.clone();
-        self.paste_count = 0;
         let rich = self.platform.clipboard.copy(vec![
             (clipboard::MIME_INTERNAL, json),
             (clipboard::MIME_SVG, svg.clone().into_bytes()),
@@ -859,19 +856,14 @@ impl App {
 
     /// Move freshly pasted shapes into the target artboard: at the same
     /// position relative to it when they came from another artboard, centred
-    /// when they came from outside one (and an artboard is selected). Returns
-    /// whether anything moved.
-    fn paste_into_artboard(&mut self, ids: &[u64], origin: Option<(f64, f64)>, target: &crate::document::Artboard) -> bool {
+    /// when they came from outside one (and an artboard is selected).
+    fn paste_into_artboard(&mut self, ids: &[u64], origin: Option<(f64, f64)>, target: &crate::document::Artboard) {
         match origin {
             Some((x, y)) if (x, y) != (target.x, target.y) => {
                 self.translate_ids(ids, kurbo::Vec2::new(target.x - x, target.y - y));
-                true
             }
-            None if self.artboard_selected => {
-                self.center_ids_at(ids, target.rect().center());
-                true
-            }
-            _ => false,
+            None if self.artboard_selected => self.center_ids_at(ids, target.rect().center()),
+            _ => {}
         }
     }
 
@@ -885,14 +877,19 @@ impl App {
                 self.checkpoint("");
                 let ids = self.insert_payload(&p);
                 let target = self.active().clone();
-                let moved = at.is_none() && self.paste_into_artboard(&ids, p.origin, &target);
-                if at.is_none() && !moved {
-                    // Successive pastes cascade so copies don't stack exactly.
-                    self.paste_count += 1;
-                    let same = self.clipboard.as_ref().map(|c| c.shapes.first().map(|s| s.id) == p.shapes.first().map(|s| s.id)).unwrap_or(false);
-                    if same {
-                        let d = 10.0 * self.paste_count as f64;
-                        self.translate_ids(&ids, kurbo::Vec2::new(d, d));
+                // In place (same spot as the copied shapes), unless it goes
+                // to another artboard.
+                if at.is_none() {
+                    self.paste_into_artboard(&ids, p.origin, &target);
+                }
+                // Shapes put in their artboard from the Layers panel: in this one.
+                if p.origin.is_some_and(|(x, y)| (x, y) != (target.x, target.y)) {
+                    for id in &ids {
+                        if let Some(s) = self.doc.get_mut(*id)
+                            && s.home.is_some()
+                        {
+                            s.home = Some(target.id);
+                        }
                     }
                 }
                 ids

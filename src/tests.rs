@@ -495,6 +495,213 @@ mod app_tests {
         (app, ia, ib)
     }
 
+    #[test]
+    fn copy_paste_lands_in_place() {
+        use crate::platform::clipboard::{self, ClipContent};
+        let (mut app, ia, _) = app_with_squares();
+        app.selection = vec![ia];
+        let before = app.selection_bounds().unwrap();
+        let mut p = clipboard::build_payload(&app.doc, &[ia]);
+        p.origin = app.selection_bounds().and_then(|b| app.doc.artboard_for(b)).map(|a| (a.x, a.y));
+        for _ in 0..2 {
+            app.paste_content(ClipContent::Internal(p.clone()), None);
+            assert_ne!(app.selection, vec![ia]);
+            assert_eq!(app.selection_bounds().unwrap(), before, "pasted on top of the original");
+        }
+    }
+
+    #[test]
+    fn subtract_takes_the_bottom_shapes_place() {
+        let (mut app, ia, ib) = app_with_squares();
+        // Something between the two, and the bottom one in a group.
+        let mid = app.doc.add_shape(Shape::new(ShapeKind::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] }));
+        app.doc.move_to_index(mid, 1);
+        app.selection = vec![ia];
+        app.group_selection();
+        let group = app.selection[0];
+        app.selection = vec![ia, ib];
+        app.make_compound(BoolOp::Subtract);
+        let id = app.selection[0];
+        assert_eq!(app.doc.parent_of(id), Some(group), "stays in the bottom shape's group");
+        assert!(app.doc.order_key(id) < app.doc.order_key(mid), "below what was between them");
+        // Union still goes where the top one was.
+        app.undo();
+        app.selection = vec![ia, ib];
+        app.make_compound(BoolOp::Union);
+        let id = app.selection[0];
+        assert_eq!(app.doc.parent_of(id), None);
+        assert!(app.doc.order_key(id) > app.doc.order_key(mid));
+    }
+
+    #[test]
+    fn layers_drag_puts_shapes_in_an_artboard_without_moving_them() {
+        use crate::ui::studio::layers::{Drop, drop_layer};
+        let mut app = App::new(egui::Context::default(), None);
+        app.doc.set_size(400.0, 300.0);
+        let a = app.doc.primary().id;
+        let sq = |x: f64, y: f64| {
+            let mut s = Shape::new(ShapeKind::Rect { w: 20.0, h: 20.0, radii: [0.0; 4] });
+            s.transform = Affine::translate((x, y));
+            s
+        };
+        let (r1, r2) = (app.doc.add_shape(sq(1000.0, 1000.0)), app.doc.add_shape(sq(1100.0, 1000.0)));
+        app.selection = vec![r1, r2];
+        app.group_selection();
+        let outside = app.selection[0];
+        let inner = app.doc.add_shape(sq(50.0, 50.0));
+        app.selection = vec![inner];
+        app.group_selection();
+        let inside = app.selection[0];
+        let loose = app.doc.add_shape(sq(2000.0, 0.0));
+        let sections = vec![(Some(a), vec![inside]), (None, vec![loose, outside])];
+        let member = |app: &mut App, id: u64| {
+            let s = app.doc.get(id).unwrap().clone();
+            app.member_of(&s)
+        };
+        let at = |app: &App, id: u64| app.doc.get(id).unwrap().transform;
+        // A loose shape onto the artboard: it belongs to it, where it is.
+        let t = at(&app, loose);
+        drop_layer(&mut app, &sections, loose, None, Drop::Top(Some(a)));
+        assert_eq!(at(&app, loose), t);
+        assert_eq!(member(&mut app, loose), Some(a));
+        // Out of a group outside onto the artboard: top-level, inside, unmoved.
+        let t = at(&app, r1);
+        drop_layer(&mut app, &sections, r1, None, Drop::Top(Some(a)));
+        assert_eq!(app.doc.parent_of(r1), None);
+        assert_eq!(at(&app, r1), t);
+        assert_eq!(member(&mut app, r1), Some(a));
+        // Into a group on the artboard: nested there, unmoved.
+        let t = at(&app, r2);
+        drop_layer(&mut app, &sections, r2, None, Drop::Into(inside, Some(a)));
+        assert_eq!(app.doc.parent_of(r2), Some(inside));
+        assert_eq!(at(&app, r2), t);
+        // And back out onto the canvas, though it's over the artboard.
+        let t = at(&app, inside);
+        drop_layer(&mut app, &sections, inside, Some(a), Drop::Top(None));
+        assert_eq!(at(&app, inside), t);
+        assert_eq!(member(&mut app, inside), None);
+        // The pin survives undo / save (serde) and a canvas drag to another
+        // spot outside; dragging it onto the artboard on the canvas clears it.
+        let json = serde_json::to_string(app.doc.get(loose).unwrap()).unwrap();
+        assert!(json.contains("\"home\""), "{json}");
+        let before = vec![(loose, None)];
+        app.translate_ids(&[loose], kurbo::Vec2::new(50.0, 0.0));
+        app.rehome(&before);
+        assert_eq!(member(&mut app, loose), Some(a));
+        app.translate_ids(&[loose], kurbo::Vec2::new(-1950.0, 100.0));
+        app.rehome(&before);
+        assert_eq!(app.doc.get(loose).unwrap().home, None);
+        assert_eq!(member(&mut app, loose), Some(a));
+    }
+
+    #[test]
+    fn clipped_and_masked_groups_measure_what_shows() {
+        let svg = r##"<svg width="700" height="1000" viewBox="0 0 700 1000" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g clip-path="url(#clip0_1_2)">
+<rect width="700" height="1000" fill="url(#paint0_radial_1_2)"/>
+<rect x="-300" y="50" width="1000" height="40" fill="#123456"/>
+<g filter="url(#filter0_d_1_2)">
+<path d="M600 600 L1100 700 L900 900 Z" fill="#FF8800"/>
+</g>
+<mask id="mask0_1_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="500" y="500" width="600" height="600">
+<rect x="500" y="500" width="600" height="600" fill="#D9D9D9"/>
+</mask>
+<g mask="url(#mask0_1_2)">
+<circle cx="800" cy="800" r="200" fill="#00AAFF"/>
+<circle cx="700" cy="700" r="100" fill="#00FFAA"/>
+</g>
+<g opacity="0.5" style="mix-blend-mode:multiply">
+<path d="M100 -200 C 300 -300 500 -100 600 100" stroke="white" stroke-width="3"/>
+</g>
+<text x="650" y="300" fill="white" font-size="80">Hello world</text>
+</g>
+<defs>
+<filter id="filter0_d_1_2" x="590" y="590" width="530" height="330" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset dy="4"/>
+<feGaussianBlur stdDeviation="2"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape"/>
+</filter>
+<radialGradient id="paint0_radial_1_2" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(350 500) scale(350 500)">
+<stop stop-color="#5A0A30"/><stop offset="1" stop-color="#200010"/>
+</radialGradient>
+<clipPath id="clip0_1_2"><rect width="700" height="1000" rx="20" fill="white"/></clipPath>
+</defs>
+</svg>"##;
+        let mut app = App::new(egui::Context::default(), None);
+        let ids = crate::io::svg::import_into(svg.as_bytes(), &mut app.fonts, &mut app.doc).unwrap();
+        // Shadows, masks, blend groups, text: the frame is all that shows.
+        app.selection = ids.clone();
+        assert_eq!(app.selection_bounds(), Some(kurbo::Rect::new(0.0, 0.0, 700.0, 1000.0)));
+        // The selection shows the frame's edge, not every shape inside.
+        let g = app.doc.get(ids[0]).unwrap().clone();
+        let frame = app.cache.update(&g, &mut app.fonts).frame.clone().expect("frame outline");
+        let fb = kurbo::Shape::bounding_box(frame.as_ref());
+        assert!(fb.x0.abs() < 0.5 && (fb.x1 - 700.0).abs() < 0.5 && (fb.y1 - 1000.0).abs() < 0.5, "{fb:?}");
+        // A clipped shape measures what's left of it: the triangle's tip
+        // inside the frame, not its box cut at the frame's edge.
+        let ShapeKind::Group { children } = &g.kind else { panic!() };
+        let tri = children.iter().find(|c| c.fill == Some(Paint::Solid(Rgba::from_hex("#FF8800").unwrap()))).unwrap().clone();
+        let b = app.cache.update(&tri, &mut app.fonts).bounds.unwrap();
+        assert!((b.y1 - 700.0).abs() < 1.0 && (b.x1 - 700.0).abs() < 1.0, "{b:?}");
+        // An empty (unfilled) rectangle sticking out doesn't count either.
+        let svg2 = r##"<svg width="300" height="200" viewBox="0 0 300 200" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#c)"><rect width="100" height="100" fill="#FF0000"/><rect width="300" height="200"/></g>
+<defs><clipPath id="c"><rect width="300" height="200"/></clipPath></defs></svg>"##
+            .replace(r#"<rect width="300" height="200"/></g>"#, r#"<rect width="300" height="200" fill="none"/></g>"#);
+        let mut app2 = App::new(egui::Context::default(), None);
+        app2.selection = crate::io::svg::import_into(svg2.as_bytes(), &mut app2.fonts, &mut app2.doc).unwrap();
+        assert_eq!(app2.selection_bounds(), Some(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0)));
+        // A masked group: only the mask's area.
+        let mut big = Shape::new(ShapeKind::Rect { w: 1000.0, h: 1000.0, radii: [0.0; 4] });
+        big.transform = Affine::translate((2000.0, 0.0));
+        let mut g = Shape::new(ShapeKind::Group { children: vec![big] });
+        let mut m = Shape::new(ShapeKind::Ellipse { w: 100.0, h: 50.0 });
+        m.transform = Affine::translate((2100.0, 100.0));
+        g.mask = Some(Box::new(crate::document::Mask { shape: m, mode: crate::document::MaskMode::Alpha, invert: false }));
+        let id = app.doc.add_shape(g);
+        app.selection = vec![id];
+        assert_eq!(app.selection_bounds(), Some(kurbo::Rect::new(2100.0, 100.0, 2200.0, 150.0)));
+        // In a parent group too.
+        app.selection = vec![id, ids[0]];
+        app.group_selection();
+        assert_eq!(app.selection_bounds(), Some(kurbo::Rect::new(0.0, 0.0, 2200.0, 1000.0)));
+    }
+
+    #[test]
+    fn figma_clipped_frame_pastes_as_clipped_group() {
+        let svg = |t: &str| format!(r##"<svg width="300" height="200" viewBox="0 0 300 200" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g{t} clip-path="url(#clip0_1_2)">
+<rect width="200" height="100" fill="white"/>
+<circle cx="190" cy="50" r="40" fill="#FF0000"/>
+</g>
+<defs>
+<clipPath id="clip0_1_2">
+<rect width="200" height="100" rx="8" fill="white"/>
+</clipPath>
+</defs>
+</svg>"##);
+        for (t, dx) in [("", 0.0), (r#" transform="translate(50 20)""#, 50.0)] {
+            let mut app = App::new(egui::Context::default(), None);
+            let ids = crate::io::svg::import_into(svg(t).as_bytes(), &mut app.fonts, &mut app.doc).unwrap();
+            assert_eq!(ids.len(), 1, "one group");
+            let g = app.doc.get(ids[0]).unwrap().clone();
+            let ShapeKind::Group { children } = &g.kind else { panic!("{:?}", g.kind) };
+            assert_eq!(children.len(), 2);
+            for c in children {
+                let clip = c.clip.as_ref().expect("clipped");
+                let b = crate::render::compute_outline(clip, &mut app.fonts).0.bounding_box();
+                let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+                assert!(near(b.x0, dx) && near(b.x1, 200.0 + dx) && near(b.y1, 100.0 + if dx > 0.0 { 20.0 } else { 0.0 }), "{t}: {b:?}");
+            }
+            // The circle sticks out of the frame: only the frame shows.
+            let b = app.cache.update(&g, &mut app.fonts).bounds.unwrap();
+            assert!(b.x1 <= 200.0 + dx + 0.5, "{t}: {b:?}");
+        }
+    }
+
     /// Drive the real UI with synthetic input.
     struct Driver {
         ctx: egui::Context,
@@ -672,15 +879,6 @@ mod app_tests {
         app.rehome(&[(id, Some(a))]);
         let (zi, zo) = (app.doc.index_of(id).unwrap(), app.doc.index_of(other).unwrap());
         assert!(zi > zo, "moved above B's artwork ({zi} vs {zo})");
-        // Out of every artboard: past their right edge.
-        assert!(app.move_to_artboard(id, Some(b), None));
-        let s = app.doc.get(id).unwrap().clone();
-        assert_eq!(app.member_of(&s), None);
-        // Into A from B keeps the offset inside the artboard.
-        let s = app.doc.get(other).unwrap().clone();
-        let from = app.member_of(&s);
-        assert!(app.move_to_artboard(other, from, Some(a)));
-        assert_eq!(app.doc.get(other).unwrap().transform.translation(), kurbo::Vec2::new(100.0, 100.0));
         // Restacking next to a sibling.
         app.doc.move_next_to(other, id, false);
         assert_eq!(app.doc.index_of(other).unwrap() + 1, app.doc.index_of(id).unwrap());
@@ -1464,6 +1662,68 @@ mod app_tests {
         d.app.set_tool(Tool::Select);
         d.frames(2, vec![]);
         assert!(d.app.pen_hover.is_none() && d.app.snap_guides.is_empty());
+    }
+
+    #[test]
+    fn rectangle_corner_radius_handles() {
+        use crate::prim_handles::{drag_local, drag_rect_corner, local_handles};
+        let m = 5.0;
+        let mut k = ShapeKind::Rect { w: 200.0, h: 100.0, radii: [0.0; 4] };
+        // A dot inside each corner, at the inset when square.
+        let hs = local_handles(&k, m);
+        assert_eq!(hs, vec![kurbo::Point::new(5.0, 5.0), kurbo::Point::new(195.0, 5.0), kurbo::Point::new(195.0, 95.0), kurbo::Point::new(5.0, 95.0)]);
+        // Dragging one in rounds all four; past 2·inset the dot sits at (r, r).
+        drag_local(&mut k, 2, kurbo::Point::new(180.0, 80.0), m);
+        assert_eq!(k, ShapeKind::Rect { w: 200.0, h: 100.0, radii: [20.0; 4] });
+        assert_eq!(local_handles(&k, m)[0], kurbo::Point::new(20.0, 20.0));
+        // Each dot round-trips (no jump when grabbed), small radii included.
+        for r in [0.0, 3.0, 7.0, 20.0] {
+            let k0 = ShapeKind::Rect { w: 200.0, h: 100.0, radii: [r; 4] };
+            for (i, h) in local_handles(&k0, m).iter().enumerate() {
+                let mut k2 = k0.clone();
+                drag_rect_corner(&mut k2, i, *h, m, false);
+                assert_eq!(k2, k0, "corner {i} at radius {r}");
+            }
+        }
+        // Alt: only that corner. The radius stops at half the short side.
+        drag_rect_corner(&mut k, 1, kurbo::Point::new(100.0, 100.0), m, true);
+        assert_eq!(k, ShapeKind::Rect { w: 200.0, h: 100.0, radii: [20.0, 50.0, 20.0, 20.0] });
+        // Back past the inset: square again.
+        drag_rect_corner(&mut k, 0, kurbo::Point::new(-10.0, -10.0), m, false);
+        assert_eq!(k, ShapeKind::Rect { w: 200.0, h: 100.0, radii: [0.0; 4] });
+        // Too small for dots clear of the resize handles: none.
+        assert!(local_handles(&ShapeKind::Rect { w: 20.0, h: 100.0, radii: [0.0; 4] }, m).is_empty());
+    }
+
+    #[test]
+    fn imported_rectangles_stay_rectangles() {
+        let svg = r##"<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+<rect x="10" y="20" width="100" height="50" rx="8" fill="#FF0000"/>
+<rect x="200" y="20" width="60" height="40" fill="#00FF00"/>
+<path d="M10 100 H110 V150 H20 A10 10 0 0 1 10 140 Z" fill="#0000FF"/>
+<rect x="200" y="100" width="60" height="40" transform="rotate(20 230 120)" fill="#000"/>
+<path d="M10 200 H110 V250 H10 Z" fill="#000"/>
+<path d="M150 200 H250 V250 H150 V200" stroke="#000" fill="none"/>
+<path d="M300 200 H350 V250 H300" stroke="#000" fill="none"/>
+<path d="M10 270 L60 270 L35 295 Z" fill="#000"/>
+<rect x="300" y="20" width="60" height="40" rx="20" ry="10" fill="#000"/>
+</svg>"##;
+        let mut app = App::new(egui::Context::default(), None);
+        let ids = crate::io::svg::import_into(svg.as_bytes(), &mut app.fonts, &mut app.doc).unwrap();
+        let kinds: Vec<ShapeKind> = ids.iter().map(|id| app.doc.get(*id).unwrap().kind.clone()).collect();
+        let rect = |k: &ShapeKind| if let ShapeKind::Rect { w, h, radii } = k { Some((w.round(), h.round(), radii.map(|r| r.round()))) } else { None };
+        assert_eq!(rect(&kinds[0]), Some((100.0, 50.0, [8.0; 4])));
+        assert_eq!(app.doc.get(ids[0]).unwrap().transform, Affine::translate((10.0, 20.0)));
+        assert_eq!(rect(&kinds[1]), Some((60.0, 40.0, [0.0; 4])));
+        // Only one rounded corner (↙).
+        assert_eq!(rect(&kinds[2]), Some((100.0, 50.0, [0.0, 0.0, 0.0, 10.0])));
+        assert_eq!(rect(&kinds[3]), None, "rotated: a path");
+        assert_eq!(rect(&kinds[4]), Some((100.0, 50.0, [0.0; 4])));
+        assert_eq!(rect(&kinds[5]), Some((100.0, 50.0, [0.0; 4])), "closed by its last point");
+        assert_eq!(rect(&kinds[6]), None, "open: a path");
+        assert_eq!(rect(&kinds[7]), None, "a triangle");
+        assert_eq!(rect(&kinds[8]), None, "elliptical corners");
+        assert_eq!(app.doc.get(ids[0]).unwrap().name, "Rectangle");
     }
 
     #[test]

@@ -331,11 +331,19 @@ impl App {
 
     /// Replace `shapes` (bottom-up) by `new`, placed where the top-most one was.
     pub(crate) fn combine_into(&mut self, shapes: &[Shape], new: Shape) -> u64 {
-        let top = shapes.last().unwrap().id;
-        for s in &shapes[..shapes.len() - 1] {
+        self.combine_at(shapes, new, shapes.len() - 1)
+    }
+
+    /// Replace `shapes` by `new`, placed where `shapes[keep]` was (its
+    /// parent and place in the stack).
+    pub(crate) fn combine_at(&mut self, shapes: &[Shape], mut new: Shape, keep: usize) -> u64 {
+        let anchor = shapes[keep].id;
+        // It stays in the artboard the replaced shape was put in.
+        new.home = shapes[keep].home;
+        for s in shapes.iter().filter(|s| s.id != anchor) {
             self.doc.remove(s.id);
         }
-        self.doc.replace_with(top, vec![new])[0]
+        self.doc.replace_with(anchor, vec![new])[0]
     }
 
     /// Group the selection (Ctrl+G).
@@ -385,8 +393,10 @@ impl App {
             return;
         }
         self.checkpoint("");
-        // Like Figma: subtract keeps the bottom shape's style, the others the top's.
-        let style = if op == crate::boolean::BoolOp::Subtract { &shapes[0] } else { shapes.last().unwrap() };
+        // Like Figma: subtract keeps the bottom shape's style and takes its
+        // place (layer, group, artboard); the others the top's.
+        let keep = if op == crate::boolean::BoolOp::Subtract { 0 } else { shapes.len() - 1 };
+        let style = &shapes[keep];
         let mut ns = Shape::new(ShapeKind::Compound { op, children: shapes.clone() });
         ns.fill = style.fill.clone().or_else(|| Some(Paint::Solid(crate::document::Rgba::from_hex("#D9D9D9").unwrap())));
         ns.stroke = style.stroke.clone();
@@ -395,7 +405,7 @@ impl App {
         ns.inner_shadow = style.inner_shadow.clone();
         ns.fill_rule = FillRule::EvenOdd;
         ns.name = op_name(op).into();
-        let id = self.combine_into(&shapes, ns);
+        let id = self.combine_at(&shapes, ns, keep);
         self.selection = vec![id];
     }
 

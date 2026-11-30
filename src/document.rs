@@ -1767,7 +1767,15 @@ pub struct Shape {
     /// Keyframes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anim: Option<Box<crate::animation::Anim>>,
+    /// Top-level shapes: the artboard it was put in from the Layers panel
+    /// (`NO_ARTBOARD`: the canvas), whatever its position. None: the
+    /// artboard under its centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<u64>,
 }
+
+/// `Shape::home` for "outside every artboard".
+pub const NO_ARTBOARD: u64 = 0;
 
 /// One export of a layer or artboard ("@2x PNG").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1991,6 +1999,7 @@ impl Shape {
             exports: Vec::new(),
             live: None,
             anim: None,
+            home: None,
         }
     }
 
@@ -2403,6 +2412,16 @@ impl Document {
     /// containing its center (None: loose on the canvas).
     pub fn member_of(&self, b: kurbo::Rect) -> Option<&Artboard> {
         self.artboard_at(b.center())
+    }
+
+    /// The artboard a top-level shape with bounds `b` belongs to: the one
+    /// it was put in from the Layers panel, else the one under its centre.
+    pub fn home_of(&self, s: &Shape, b: Option<kurbo::Rect>) -> Option<u64> {
+        match s.home {
+            Some(NO_ARTBOARD) => None,
+            Some(h) if self.artboard(h).is_some() => Some(h),
+            _ => b.and_then(|b| self.member_of(b)).map(|a| a.id),
+        }
     }
 
     /// The artboard overlapping `r` the most.

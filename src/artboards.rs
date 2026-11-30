@@ -55,16 +55,24 @@ impl App {
         self.artboard_selected = select;
     }
 
-    /// The artboard a top-level shape belongs to (see `Document::member_of`).
+    /// The artboard a top-level shape belongs to (see `Document::home_of`).
     pub fn member_of(&mut self, s: &Shape) -> Option<u64> {
+        let b = self.cache.update(s, &mut self.fonts).bounds;
+        self.doc.home_of(s, b)
+    }
+
+    /// The artboard under a shape's centre (where moving it on the canvas
+    /// puts it), ignoring where the Layers panel put it.
+    pub fn artboard_under(&mut self, s: &Shape) -> Option<u64> {
         let b = self.cache.update(s, &mut self.fonts).bounds?;
         self.doc.member_of(b).map(|a| a.id)
     }
 
-    /// After shapes moved: those whose artboard changed go to the top of their
-    /// new artboard's stack (or of the canvas when they left every
-    /// artboard), like dropping a layer into a Figma frame. `before` holds
-    /// each moved shape's id and its artboard before the move.
+    /// After shapes moved on the canvas: those now over another artboard
+    /// (`artboard_under`) belong to it and go to the top of its stack (or of
+    /// the canvas when they left every artboard), like dropping a layer into
+    /// a Figma frame. `before` holds each moved shape's id and
+    /// `artboard_under` before the move.
     pub fn rehome(&mut self, before: &[(u64, Option<u64>)]) {
         let mut changed: Vec<(u64, Option<u64>)> = Vec::new();
         for &(id, was) in before {
@@ -72,13 +80,21 @@ impl App {
             if self.doc.index_of(id).is_none() {
                 continue; // not top-level
             }
-            let now = self.member_of(&s);
+            let now = self.artboard_under(&s);
             if now != was {
                 changed.push((id, now));
             }
         }
         if changed.is_empty() {
             return;
+        }
+        for &(id, _) in &changed {
+            // Where it's dropped now decides, not where the Layers panel put it.
+            if let Some(s) = self.doc.get_mut(id)
+                && s.home.is_some()
+            {
+                s.home = None;
+            }
         }
         let moving: Vec<u64> = changed.iter().map(|c| c.0).collect();
         for &(id, now) in &changed {
@@ -109,34 +125,6 @@ impl App {
             });
         }
         self.dirty = true;
-    }
-
-    /// Move a top-level shape from artboard `from` into artboard `to` (None:
-    /// the canvas outside every artboard), keeping its place relative to the
-    /// artboard when it can; returns whether it moved.
-    pub fn move_to_artboard(&mut self, id: u64, from: Option<u64>, to: Option<u64>) -> bool {
-        if from == to {
-            return false;
-        }
-        let Some(s) = self.doc.get(id).cloned() else { return false };
-        let Some(b) = self.cache.update(&s, &mut self.fonts).bounds else { return false };
-        let (f, t) = (from.and_then(|a| self.doc.artboard(a)).cloned(), to.and_then(|a| self.doc.artboard(a)).cloned());
-        let delta = match (&f, &t) {
-            (Some(f), Some(t)) => Vec2::new(t.x - f.x, t.y - f.y),
-            (None, Some(t)) => t.rect().center() - b.center(),
-            // Past the right edge of every artboard.
-            (_, None) => Vec2::new(self.doc.bounds().x1 + GAP - b.x0, 0.0),
-        };
-        self.translate_ids(&[id], delta);
-        if let Some(t) = &t {
-            let s = self.doc.get(id).cloned().unwrap();
-            if self.member_of(&s) != Some(t.id) {
-                // Didn't land inside (a smaller artboard): centre it.
-                self.center_ids_at(&[id], t.rect().center());
-            }
-        }
-        self.dirty = true;
-        true
     }
 
     /// Top-level shapes belonging to artboard `id`, bottom-most first.

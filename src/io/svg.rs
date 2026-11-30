@@ -802,6 +802,145 @@ fn blend_of(b: usvg::BlendMode) -> crate::document::BlendMode {
     }
 }
 
+/// The rectangle a path draws (document space, axis-aligned), with its
+/// corner radii (↖ ↗ ↘ ↙): straight edges along its bounds, joined by
+/// quarter circles or not at all.
+fn rect_of(path: &BezPath) -> Option<(kurbo::Rect, [f64; 4])> {
+    let b = geom::path_bounds(path)?;
+    let (w, h) = (b.width(), b.height());
+    if w < 1e-6 || h < 1e-6 {
+        return None;
+    }
+    let eps = 1e-3 * w.max(h);
+    let near = |a: f64, b: f64| (a - b).abs() <= eps;
+    let mut radii: [Option<f64>; 4] = [None; 4];
+    let mut at: Option<Point> = None;
+    let mut moves = 0;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                moves += 1;
+                if moves > 1 {
+                    return None;
+                }
+                at = Some(p);
+            }
+            PathEl::LineTo(e) => {
+                let s = at?;
+                let vertical = near(s.x, e.x) && (near(s.x, b.x0) || near(s.x, b.x1));
+                let horizontal = near(s.y, e.y) && (near(s.y, b.y0) || near(s.y, b.y1));
+                if !vertical && !horizontal {
+                    return None;
+                }
+                at = Some(e);
+            }
+            PathEl::CurveTo(_, _, e) => {
+                let s = at?;
+                let r = (e.x - s.x).abs();
+                if !near(r, (e.y - s.y).abs()) || r <= eps {
+                    return None;
+                }
+                let m = s.midpoint(e);
+                let c = b.center();
+                let corner = match (m.x < c.x, m.y < c.y) {
+                    (true, true) => 0,
+                    (false, true) => 1,
+                    (false, false) => 2,
+                    (true, false) => 3,
+                };
+                if radii[corner].is_some_and(|q| !near(q, r)) {
+                    return None;
+                }
+                radii[corner] = Some(r);
+                at = Some(e);
+            }
+            PathEl::QuadTo(..) => return None,
+            PathEl::ClosePath => {}
+        }
+    }
+    // Closed (an open one would gain its missing side).
+    let first = path.elements().first().and_then(|e| if let PathEl::MoveTo(p) = e { Some(*p) } else { None })?;
+    let closed = matches!(path.elements().last(), Some(PathEl::ClosePath)) || at.is_some_and(|p| near(p.x, first.x) && near(p.y, first.y));
+    if !closed {
+        return None;
+    }
+    let radii = radii.map(|r| r.unwrap_or(0.0));
+    if radii.iter().any(|r| *r > w.min(h) / 2.0 + eps) {
+        return None;
+    }
+    // Same area as the rectangle it would become (nothing left over).
+    let rect = Affine::translate((b.x0, b.y0)) * geom::local_path(&ShapeKind::Rect { w, h, radii });
+    let a = crate::boolean::path_to_polys(path, FillRule::NonZero);
+    let r = crate::boolean::path_to_polys(&rect, FillRule::NonZero);
+    let diff = crate::boolean::area(&crate::boolean::op(&a, &r, crate::boolean::BoolOp::Exclude));
+    (diff <= 2e-3 * w * h).then_some((b, radii))
+}
+
+/// A `<clipPath>` as one shape in document space (`at`: the clipped
+/// group's transform).
+fn clip_shape(cp: &usvg::ClipPath, at: Affine) -> Option<Shape> {
+    let mut md = Document::default();
+    walk(cp.root(), 1.0, &mut md);
+    let mut parts = Vec::new();
+    fn leaves(s: &Shape, out: &mut Vec<Shape>) {
+        match &s.kind {
+            ShapeKind::Group { children } => children.iter().for_each(|c| leaves(c, out)),
+            _ => out.push(s.clone()),
+        }
+    }
+    md.shapes().iter().for_each(|s| leaves(s, &mut parts));
+    let at = at * affine_of(cp.transform());
+    parts.iter_mut().for_each(|s| s.apply_transform(at));
+    let mut shape = if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        let polys: Vec<crate::boolean::Polys> = parts.iter().map(|s| crate::boolean::path_to_polys(&doc_path(s), s.fill_rule)).collect();
+        let refs: Vec<&crate::boolean::Polys> = polys.iter().collect();
+        let union = crate::boolean::union_all(&refs);
+        if union.is_empty() {
+            return None;
+        }
+        let mut s = Shape::new(ShapeKind::Path(geom::polys_to_pathdata(&union)));
+        s.fill_rule = FillRule::EvenOdd;
+        s
+    };
+    // A clip path can be clipped itself.
+    if let Some(inner) = cp.clip_path().and_then(|c| clip_shape(c, at)) {
+        shape = intersect_shapes(&shape, &inner);
+    }
+    shape.name = "Clip".into();
+    shape.stroke = None;
+    shape.clip = None;
+    Some(shape)
+}
+
+/// Document-space outline of a (non-text) shape.
+fn doc_path(s: &Shape) -> BezPath {
+    s.transform * geom::local_path(&s.kind)
+}
+
+fn intersect_shapes(a: &Shape, b: &Shape) -> Shape {
+    let pa = crate::boolean::path_to_polys(&doc_path(a), a.fill_rule);
+    let pb = crate::boolean::path_to_polys(&doc_path(b), b.fill_rule);
+    let mut s = Shape::new(ShapeKind::Path(geom::polys_to_pathdata(&crate::boolean::op(&pa, &pb, crate::boolean::BoolOp::Intersect))));
+    s.fill_rule = FillRule::EvenOdd;
+    s.name = "Clip".into();
+    s
+}
+
+/// Clip every shape inside `s` (groups don't paint) to `mask`; a shape
+/// already clipped keeps only what's inside both.
+fn clip_leaves(s: &mut Shape, mask: &Shape) {
+    if let ShapeKind::Group { children } = &mut s.kind {
+        children.iter_mut().for_each(|c| clip_leaves(c, mask));
+        return;
+    }
+    s.clip = Some(Box::new(match s.clip.as_deref() {
+        Some(old) => intersect_shapes(old, mask),
+        None => mask.clone(),
+    }));
+}
+
 fn walk(group: &usvg::Group, opacity: f32, doc: &mut Document) {
     for node in group.children() {
         match node {
@@ -815,6 +954,26 @@ fn walk(group: &usvg::Group, opacity: f32, doc: &mut Document) {
                             s.shadow = Some(sh.clone());
                         }
                     }
+                }
+                // Clip path (a Figma frame with "Clip content"): the content
+                // goes into a group whose shapes are all clipped to it, as
+                // Clip to Top Shape does.
+                if let Some(cp) = g.clip_path()
+                    && let Some(mask) = clip_shape(cp, affine_of(g.abs_transform()))
+                {
+                    let ids: Vec<u64> = doc.shapes()[before.min(doc.shapes().len())..].iter().map(|s| s.id).collect();
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    let mut children: Vec<Shape> = ids.iter().filter_map(|id| doc.get(*id).cloned()).collect();
+                    for id in &ids {
+                        doc.remove(*id);
+                    }
+                    children.iter_mut().for_each(|c| clip_leaves(c, &mask));
+                    let mut grp = Shape::new(ShapeKind::Group { children });
+                    grp.fill = None;
+                    grp.name = if g.id().is_empty() { "Clip group".into() } else { g.id().to_string() };
+                    doc.add_shape(grp);
                 }
                 // Blend mode and mask: on the one shape, or a group of them.
                 let blend = blend_of(g.blend_mode());
@@ -882,6 +1041,12 @@ fn walk(group: &usvg::Group, opacity: f32, doc: &mut Document) {
                 let t = affine_of(p.abs_transform());
                 let path = t * bez_of(p.data());
                 let mut shape = Shape::new(ShapeKind::Path(geom::bez_to_pathdata(&path)));
+                // A rectangle (Figma's frames and rectangles) stays one, with
+                // its corner radius editable.
+                if let Some((b, radii)) = rect_of(&path) {
+                    shape = Shape::new(ShapeKind::Rect { w: b.width(), h: b.height(), radii });
+                    shape.transform = Affine::translate((b.x0, b.y0));
+                }
                 if !p.id().is_empty() {
                     shape.name = p.id().to_string();
                 }

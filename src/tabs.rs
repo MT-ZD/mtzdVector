@@ -129,7 +129,6 @@ impl App {
         self.gap_guides.clear();
         self.ui.ctx_menu = None;
         self.ui.paint_open = None;
-        self.paste_count = 0;
     }
 
     pub fn tab_count(&self) -> usize {

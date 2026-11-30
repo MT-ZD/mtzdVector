@@ -793,7 +793,7 @@ impl App {
                 self.drag = Drag::Gradient { id: *id, part };
                 return;
             }
-            Drag::PrimHandle { id, i } => self.drag_prim_handle(*id, *i, p),
+            Drag::PrimHandle { id, i } => self.drag_prim_handle(*id, *i, p, inp.alt),
             Drag::FillLay { start, targets } => {
                 self.snap_guides.clear();
                 let end = if inp.shift {
@@ -1133,7 +1133,7 @@ impl App {
             Drag::Move { originals, .. } if self.dragging => {
                 let ids: Vec<u64> = originals.iter().map(|s| s.id).collect();
                 if !self.layout_drop(&ids, p) {
-                    let before: Vec<(u64, Option<u64>)> = originals.iter().map(|s| (s.id, self.member_of(s))).collect();
+                    let before: Vec<(u64, Option<u64>)> = originals.iter().map(|s| (s.id, self.artboard_under(s))).collect();
                     self.rehome(&before);
                 }
             }
@@ -2164,6 +2164,46 @@ impl App {
         }
     }
 
+    /// A shape's outline, only where it shows: a clipped or masked shape
+    /// (or group of them) is cut to the visible area, like its bounds.
+    fn outline_visible(&mut self, painter: &egui::Painter, s: &Shape, stroke: Stroke, within: Option<Rect>) {
+        let cut = |w: Option<Rect>, r: Rect| Some(w.map_or(r, |w| w.intersect(r)));
+        let mut within = within;
+        if let Some(m) = s.mask.as_ref().filter(|m| !m.invert) {
+            within = cut(within, kurbo::Shape::bounding_box(&render::compute_outline(&m.shape, &mut self.fonts).0));
+        }
+        if let ShapeKind::Group { children } = &s.kind
+            && render::has_clip(s)
+        {
+            // A clipped group (a frame): just its edge.
+            if let Some(f) = self.cache.update(s, &mut self.fonts).frame.clone() {
+                return self.outline_within(painter, &f, stroke, within);
+            }
+            for c in children.iter().filter(|c| c.visible) {
+                self.outline_visible(painter, c, stroke, within);
+            }
+            return;
+        }
+        let c = self.cache.update(s, &mut self.fonts);
+        if let Some(b) = c.clip.as_ref().and_then(|c| boolean::bounds(c)) {
+            within = cut(within, b);
+        }
+        let path = c.doc_path.clone();
+        self.outline_within(painter, &path, stroke, within);
+    }
+
+    fn outline_within(&self, painter: &egui::Painter, path: &kurbo::BezPath, stroke: Stroke, within: Option<Rect>) {
+        match within {
+            Some(w) => {
+                let r = self.view.rect_to_screen(w).intersect(painter.clip_rect());
+                if r.is_positive() {
+                    render::outline(&painter.with_clip_rect(r), path, &self.view, stroke);
+                }
+            }
+            None => render::outline(painter, path, &self.view, stroke),
+        }
+    }
+
     fn overlays(&mut self, painter: &egui::Painter) {
         let accent = theme::ACCENT;
         self.paint_onion(painter);
@@ -2199,8 +2239,9 @@ impl App {
         // Hover outline.
         if let Some(h) = self.hover {
             if !self.selection.contains(&h) && self.press.is_none() {
-                if let Some(c) = self.cache.get(h) {
-                    render::outline(painter, &c.doc_path, &self.view, Stroke::new(1.5, comp_col(self, h)));
+                if let Some(s) = self.doc.get(h).cloned() {
+                    let stroke = Stroke::new(1.5, comp_col(self, h));
+                    self.outline_visible(painter, &s, stroke, None);
                 }
             }
         }
@@ -2210,7 +2251,8 @@ impl App {
         // skipping those out of view.
         if self.tool != Tool::ShapeBuilder {
             let boxes_only = self.selection.len() > 1000;
-            for id in &self.selection {
+            for id in self.selection.clone() {
+                let id = &id;
                 let Some(c) = self.cache.get(*id) else { continue };
                 let Some(b) = c.bounds else { continue };
                 let r = self.view.rect_to_screen(b);
@@ -2219,8 +2261,8 @@ impl App {
                 }
                 if boxes_only {
                     painter.rect_stroke(r, 0.0, thin, StrokeKind::Middle);
-                } else {
-                    render::outline(painter, &c.doc_path, &self.view, thin);
+                } else if let Some(s) = self.doc.get(*id).cloned() {
+                    self.outline_visible(painter, &s, thin, None);
                 }
             }
         }

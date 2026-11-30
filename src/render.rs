@@ -245,6 +245,9 @@ pub struct CachedShape {
     /// Extra fills (over the fill) and strokes (under the stroke).
     pub fill_extra: Vec<MeshData>,
     pub stroke_extra: Vec<MeshData>,
+    /// Groups of clipped shapes: the clip's outline (what the selection
+    /// shows instead of every shape inside).
+    pub frame: Option<Arc<BezPath>>,
 }
 
 impl CachedShape {
@@ -882,6 +885,21 @@ pub fn compute_outline(shape: &Shape, fonts: &mut FontManager) -> (BezPath, Opti
     }
 }
 
+/// Whether the shape paints anything (an empty frame rectangle doesn't).
+fn paints(s: &Shape) -> bool {
+    match &s.kind {
+        ShapeKind::Group { children } => children.iter().any(|c| c.visible && paints(c)),
+        ShapeKind::Text(_) => true,
+        _ => s.fill.is_some() || !s.fills.is_empty() || s.stroke.as_ref().is_some_and(|st| st.width > 0.0) || !s.strokes.is_empty() || !s.outlines.is_empty(),
+    }
+}
+
+/// Whether the shape, or one inside it, is clipped or masked (shows less
+/// than its outline).
+pub fn has_clip(s: &Shape) -> bool {
+    s.clip.is_some() || s.mask.as_ref().is_some_and(|m| !m.invert) || matches!(s.kind, ShapeKind::Group { .. }) && s.kind.children().is_some_and(|c| c.iter().any(has_clip))
+}
+
 /// Live boolean of a compound's children (document space).
 pub fn compound_outline(op: crate::boolean::BoolOp, children: &[Shape], fonts: &mut FontManager) -> BezPath {
     let mut acc: Option<crate::boolean::Polys> = None;
@@ -966,6 +984,88 @@ impl GeoCache {
                     }
                     (b, _) => b,
                 };
+                // Tighter: what's left of the fill and stroke after clipping.
+                let mut shown: Option<Rect> = None;
+                let mut add = |p: &BezPath| {
+                    if let Some(b) = geom::path_bounds(p) {
+                        shown = geom::union_rect(shown, b);
+                    }
+                };
+                if shape.fill.is_some() || !shape.fills.is_empty() || text.is_some() {
+                    add(&fx.fill_path);
+                }
+                for (p, _) in &text_colors {
+                    add(p);
+                }
+                for part in fx.stroke_parts.iter().flatten() {
+                    match part {
+                        crate::strokes::StrokePart::Line(p) | crate::strokes::StrokePart::Fill(p, _) => add(p),
+                    }
+                }
+                if let Some(sb) = shown {
+                    bounds = Some(bounds.map_or(sb, |b| b.intersect(sb)));
+                }
+            }
+            // A group with clipped (or masked) shapes inside: only what
+            // shows counts, and its outline is the clip (a frame's edge).
+            let mut frame = None;
+            if let ShapeKind::Group { children } = &shape.kind
+                && children.iter().any(has_clip)
+            {
+                bounds = None;
+                for c in children.iter().filter(|c| c.visible) {
+                    let b = self.update(c, fonts).bounds;
+                    if let Some(b) = b.filter(|_| paints(c)) {
+                        bounds = geom::union_rect(bounds, b);
+                    }
+                }
+                if bounds.is_none() {
+                    for c in children.iter().filter(|c| c.visible) {
+                        if let Some(b) = self.update(c, fonts).bounds {
+                            bounds = geom::union_rect(bounds, b);
+                        }
+                    }
+                }
+                // The distinct clips of the shapes inside, merged.
+                // (Only when everything inside is clipped: a frame.)
+                let mut clips: Vec<&Shape> = Vec::new();
+                let mut leaves = Vec::new();
+                let mut all = true;
+                fn walk<'a>(s: &'a Shape, clips: &mut Vec<&'a Shape>, leaves: &mut Vec<&'a Shape>, all: &mut bool) {
+                    match &s.kind {
+                        ShapeKind::Group { children } => children.iter().filter(|c| c.visible).for_each(|c| walk(c, clips, leaves, all)),
+                        _ => match s.clip.as_deref() {
+                            Some(c) if !clips.contains(&c) => {
+                                clips.push(c);
+                                leaves.push(s);
+                            }
+                            Some(_) => {}
+                            None => *all = false,
+                        },
+                    }
+                }
+                walk(shape, &mut clips, &mut leaves, &mut all);
+                if !all {
+                    leaves.clear();
+                }
+                let polys: Vec<Arc<crate::boolean::Polys>> = leaves.iter().filter_map(|l| self.update(l, fonts).clip.clone()).collect();
+                let refs: Vec<&crate::boolean::Polys> = polys.iter().map(|p| p.as_ref()).collect();
+                let merged = if refs.len() == 1 { refs[0].clone() } else { crate::boolean::union_all(&refs) };
+                if !merged.is_empty() {
+                    if let Some(fb) = crate::boolean::bounds(&merged) {
+                        bounds = bounds.map(|b| {
+                            let i = b.intersect(fb);
+                            if i.width() < 0.0 || i.height() < 0.0 { b } else { i }
+                        });
+                    }
+                    frame = Some(Arc::new(geom::polys_to_bez(&merged)));
+                }
+            }
+            // A mask hides everything outside its shape.
+            if let (Some(b), Some(m)) = (bounds, shape.mask.as_ref().filter(|m| !m.invert)) {
+                let mb = kurbo::Shape::bounding_box(&compute_outline(&m.shape, fonts).0);
+                let i = b.intersect(mb);
+                bounds = Some(if i.width() < 0.0 || i.height() < 0.0 { Rect::from_origin_size(mb.origin(), (0.0, 0.0)) } else { i });
             }
             self.map.insert(
                 shape.id,
@@ -989,6 +1089,7 @@ impl GeoCache {
                     extra_meshes: Vec::new(),
                     fill_extra: Vec::new(),
                     stroke_extra: Vec::new(),
+                    frame,
                 },
             );
         }
@@ -1294,7 +1395,7 @@ impl GeoCache {
         let clipping = doc.artboards.iter().any(|a| a.clip);
         for shape in doc.shapes() {
             // Artwork of a clipping artboard is cut at its edges.
-            let clip = if clipping { self.update(shape, fonts).bounds.and_then(|b| doc.member_of(b)).filter(|a| a.clip) } else { None };
+            let clip = if clipping { doc.home_of(shape, self.update(shape, fonts).bounds).and_then(|a| doc.artboard(a)).filter(|a| a.clip) } else { None };
             match clip {
                 Some(a) => {
                     let p = painter.with_clip_rect(view.rect_to_screen(a.rect()).intersect(painter.clip_rect()));

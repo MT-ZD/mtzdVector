@@ -377,7 +377,8 @@ fn shape_params(app: &mut App, ui: &mut Ui, p: &mut Shape) {
             widgets::section_icon(ui, "corners", icon::CORNERS_OUT, "Corners", |_| {}, |ui| {
                 let uniform = radii.iter().all(|r| (*r - radii[0]).abs() < 1e-9);
                 let key = ui.id().with("indep_corners");
-                let mut indep = ui.data_mut(|d| *d.get_temp_mut_or(key, !uniform));
+                // Different corners always show the four fields.
+                let mut indep = ui.data_mut(|d| *d.get_temp_mut_or(key, !uniform)) || !uniform;
                 ui.horizontal(|ui| {
                     if indep {
                         let fw = (ui.available_width() - 30.0) / 2.0 - 2.0;
