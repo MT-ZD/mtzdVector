@@ -20,6 +20,7 @@ i_overlay = "9.1.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "avif"] }
 kurbo = { version = "0.13.1", features = ["serde"] }
 libc = "0.2"
+libwebp-sys = "0.9"
 lopdf = { version = "0.47.0", default-features = false }
 lyon_tessellation = "1.0.23"
 moxcms = "0.8"

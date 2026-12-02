@@ -3,6 +3,8 @@
 //! studio dock · status bar, plus context menus and the quick-actions palette.
 
 pub mod agents;
+pub mod agent_chat;
+pub mod agent_link;
 pub mod context_menu;
 pub mod dialogs;
 pub mod paint_dialogs;
@@ -97,6 +99,7 @@ pub struct UiState {
     pub shortcuts_open: bool,
     pub about_open: bool,
     pub agents: agents::AgentsUi,
+    pub agent_chat: agent_chat::ChatUi,
     /// Plugins › Manage Plugins… is open.
     pub plugins_open: bool,
     /// Start screen with templates and recent documents.
@@ -145,6 +148,7 @@ impl Default for UiState {
             export: Default::default(),
             about_open: false,
             agents: Default::default(),
+            agent_chat: Default::default(),
             plugins_open: false,
             anchor: (0, 0),
             keys: Default::default(),
@@ -262,6 +266,7 @@ impl App {
         palette::show(self, &ctx);
         dialogs::show(self, &ctx);
         agents::show(self, &ctx);
+        agent_chat::show(self, &ctx);
         crate::plugins::manage_ui::show(self, &ctx);
         self.with_plugins(|h, app| h.windows(app, &ctx));
         welcome::show(self, &ctx);

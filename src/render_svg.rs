@@ -108,7 +108,8 @@ pub fn mini_document(doc: &Document, shapes: Vec<Shape>, region: Rect) -> Docume
 pub fn render_document(d: &Document, fonts: &mut FontManager, w: u32, h: u32) -> Option<Vec<u8>> {
     let d = d.at_origin();
     let items = crate::io::prepare(&d, fonts);
-    let svg = crate::io::svg::export_items(&d, &items);
+    let scale = w as f64 / d.primary().w.max(1e-9);
+    let svg = crate::io::svg::for_raster(scale, || crate::io::svg::export_items(&d, &items));
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1))?;
     let sx = w as f32 / tree.size().width();

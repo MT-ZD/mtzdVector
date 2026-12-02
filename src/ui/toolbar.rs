@@ -85,9 +85,49 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 ui.add_space(2.0);
                 agents_button(app, ui);
+                agent_chat_button(app, ui);
             });
         });
     });
+}
+
+/// The Agent window (when switched on): opens / brings it forward; a dot
+/// while the agent works, amber while it waits for an answer.
+fn agent_chat_button(app: &mut App, ui: &mut egui::Ui) {
+    if !app.settings.acp.enabled {
+        return;
+    }
+    use crate::acp::State;
+    let open = app.ui.agent_chat.open;
+    let r = widgets::icon_button_sized(ui, egui_phosphor::regular::SPARKLE, true, open, vec2(28.0, 26.0), 17.0);
+    let (state, asking, name) = match &app.acp {
+        Some(c) => (Some(c.client.state.clone()), c.client.pending_permission(), c.client.agent_name.clone()),
+        None => (None, false, String::new()),
+    };
+    let name = if name.is_empty() { "Agent".to_string() } else { name };
+    let c = r.rect.right_top() + vec2(-6.0, 6.0);
+    if asking {
+        ui.painter().circle_filled(c, 3.5, Color32::from_rgb(0xF0, 0xA8, 0x30));
+    } else if state == Some(State::Working) {
+        // Breathes while it works.
+        let t = ui.input(|i| i.time);
+        let k = 0.55 + 0.45 * (t * 4.0).sin().abs() as f32;
+        ui.painter().circle_filled(c, 3.5, theme::AGENT.gamma_multiply(k));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    let tip = match (asking, &state) {
+        (true, _) => format!("{name} is waiting for your answer"),
+        (_, Some(State::Working)) => format!("{name} is working"),
+        _ => format!("{name}: chat about this document"),
+    };
+    if widgets::tip(r, &tip, None).clicked() {
+        if open {
+            ui.ctx().send_viewport_cmd_to(crate::ui::agent_chat::viewport_id(), egui::ViewportCommand::Focus);
+        } else {
+            app.ui.agent_chat.open = true;
+        }
+        app.ui.agent_chat.focus_input = true;
+    }
 }
 
 /// AI agents: opens the Agents dialog; a green dot while one is connected.

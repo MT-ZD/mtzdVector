@@ -10,7 +10,9 @@
 //!
 //! Edits are picked up after the fact by comparing the document with the
 //! state at the last sync: an affine change of an animated shape (or of any
-//! shape while recording) becomes a key at the playhead.
+//! shape while recording) becomes a key at the playhead. In offset mode a
+//! move is not keyed: it moves the rest state, so the whole animation
+//! shifts by it (every key keeps its motion relative to the new place).
 
 use std::collections::HashMap;
 
@@ -1120,7 +1122,8 @@ pub fn edit_keys(doc: &mut Document, f: impl FnOnce(&mut Document)) {
 
 /// Compare `s` with how it was (`b`) and key what changed at `t`.
 /// `o_old`/`o_new`: the frame of its animated ancestors before and after.
-fn capture(b: &Shape, s: &mut Shape, o_old: Affine, o_new: Affine, t: f64, record: bool, focus: &[u64]) {
+#[allow(clippy::too_many_arguments)]
+fn capture(b: &Shape, s: &mut Shape, o_old: Affine, o_new: Affine, t: f64, record: bool, offset_moves: bool, focus: &[u64]) {
     // Keys are only changed here and through `edit_keys`: tools that rebuild
     // shapes from copies taken earlier (a drag from where it started) must
     // not take keys made since with them.
@@ -1138,7 +1141,7 @@ fn capture(b: &Shape, s: &mut Shape, o_old: Affine, o_new: Affine, t: f64, recor
     let pivot = o_old.inverse() * centroid(&pb) - offset(b, t, None).0 + origin_of(b.anim.as_deref());
     let a_old = x_old.affine(pivot);
     let changed = moved.filter(|m| !near_identity(*m));
-    let keyed_move = changed.is_some() && (has_xf || record);
+    let keyed_move = changed.is_some() && (has_xf || record) && !offset_moves;
     let child_new = match (changed, moved) {
         (Some(m), _) if keyed_move => {
             let a_new = o_new.inverse() * m * o_old * a_old;
@@ -1203,7 +1206,7 @@ fn capture(b: &Shape, s: &mut Shape, o_old: Affine, o_new: Affine, t: f64, recor
                 continue;
             }
             if let Some(bc) = base.get(&c.id) {
-                capture(bc, c, o_old * a_old, child_new, t, record, focus);
+                capture(bc, c, o_old * a_old, child_new, t, record, offset_moves, focus);
             }
         }
     }
@@ -1304,8 +1307,9 @@ fn contains(s: &Shape, id: u64) -> bool {
 
 /// Key the edits made since `base` (the document at the last sync).
 /// `focus`: the layers being edited (the selection), to tell a moved group
-/// from its moved only child.
-pub fn capture_edits(base: &Document, doc: &mut Document, record: bool, focus: &[u64]) {
+/// from its moved only child. `offset_moves`: moves shift the whole
+/// animation instead of making transform keys.
+pub fn capture_edits(base: &Document, doc: &mut Document, record: bool, offset_moves: bool, focus: &[u64]) {
     let Some(t) = doc.animation.as_ref().map(|a| a.time) else { return };
     // Untouched shapes are still shared with the base.
     let changed: Vec<u64> = doc.shapes().iter().filter(|s| base.get(s.id).is_some_and(|b| !std::ptr::eq(&***s, b) && ***s != *b)).map(|s| s.id).collect();
@@ -1315,7 +1319,7 @@ pub fn capture_edits(base: &Document, doc: &mut Document, record: bool, focus: &
             continue;
         }
         let mut s = s.clone();
-        capture(b, &mut s, Affine::IDENTITY, Affine::IDENTITY, t, record, focus);
+        capture(b, &mut s, Affine::IDENTITY, Affine::IDENTITY, t, record, offset_moves, focus);
         doc.replace(s);
     }
 }
@@ -1500,6 +1504,9 @@ pub struct AnimState {
     base: Option<(u64, Document)>,
     /// Edits of any shape become keys.
     pub record: bool,
+    /// Moving (rotating, scaling) a layer shifts its whole animation
+    /// instead of keying the move at the playhead.
+    pub offset_moves: bool,
     pub playing: bool,
     last_tick: f64,
     pub selected: Vec<KeyRef>,
@@ -1765,7 +1772,7 @@ impl crate::app::App {
             Some((u, b)) if *u == uid && b.revision() == self.doc.revision() && b.animation == self.doc.animation => return,
             Some((u, b)) if *u == uid && self.doc.animation.is_some() => {
                 let b = b.clone();
-                capture_edits(&b, &mut self.doc, self.anim.record, &self.selection);
+                capture_edits(&b, &mut self.doc, self.anim.record, self.anim.offset_moves, &self.selection);
             }
             _ => {}
         }

@@ -515,3 +515,28 @@ fn auto_layouts() {
     let c = a.doc.get(title).unwrap().constraints.unwrap();
     assert_eq!((c.h, c.v), (crate::layout::Pin::Both, crate::layout::Pin::Start));
 }
+
+/// What a live call did: new and changed layers (innermost), and deletions.
+#[cfg(unix)]
+#[test]
+fn touched_lists_created_changed_and_deleted() {
+    use crate::document::{Document, Shape, ShapeKind};
+    let mut d = Document::default();
+    let a = d.add_shape(Shape::new(ShapeKind::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] }));
+    let (sb, sc) = (Shape::new(ShapeKind::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] }), Shape::new(ShapeKind::Ellipse { w: 5.0, h: 5.0 }));
+    let g = d.add_shape(Shape::new(ShapeKind::Group { children: vec![sb, sc] }));
+    let ids: Vec<u64> = d.get(g).unwrap().kind.children().unwrap().iter().map(|c| c.id).collect();
+    let (b, c) = (ids[0], ids[1]);
+    let before = d.clone();
+    // Change a child of the group, add one layer, delete another.
+    let mut s = d.get(c).unwrap().clone();
+    s.opacity = 0.5;
+    d.replace(s);
+    let n = d.add_shape(Shape::new(ShapeKind::Rect { w: 1.0, h: 1.0, radii: [0.0; 4] }));
+    d.remove(a);
+    let (touched, deleted) = crate::mcp::live::touched(&before, &d);
+    assert!(touched.contains(&c) && touched.contains(&n), "{touched:?}");
+    assert!(!touched.contains(&g), "the group only changed through its child");
+    assert!(!touched.contains(&b));
+    assert_eq!(deleted, 1);
+}

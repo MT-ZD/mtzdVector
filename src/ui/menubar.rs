@@ -120,7 +120,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.set_min_width(240.0);
                     cmd_items(ui, app, &[Cmd::Undo, Cmd::Redo]);
                     ui.separator();
-                    cmd_items(ui, app, &[Cmd::Cut, Cmd::Copy, Cmd::CopySvg, Cmd::Paste, Cmd::PasteHere]);
+                    cmd_items(ui, app, &[Cmd::Cut, Cmd::Copy, Cmd::CopySvg, Cmd::CopyPng, Cmd::Paste, Cmd::PasteHere]);
                     ui.separator();
                     cmd_items(ui, app, &[Cmd::CopyStyle, Cmd::PasteStyle]);
                     ui.separator();
@@ -209,6 +209,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.menu_button("Help", |ui| {
                     ui.set_min_width(240.0);
                     cmd_items(ui, app, &[Cmd::Palette, Cmd::Shortcuts, Cmd::Agents]);
+                    if Cmd::AgentChat.available(app) {
+                        cmd_item(ui, app, Cmd::AgentChat);
+                    }
                     ui.separator();
                     cmd_item(ui, app, Cmd::About);
                 });

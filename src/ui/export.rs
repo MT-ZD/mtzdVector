@@ -136,8 +136,30 @@ fn body(app: &mut App, ui: &mut Ui) {
         if o.format == Format::Webp && !o.webp_lossy {
             ui.label(RichText::new("Exact colours, smaller than PNG for most artwork.").size(theme::FONT_SM).color(TEXT_DIM));
         }
+        let mut webp_note = false;
+        if o.format == Format::Webp && crate::animation::has_any(&app.doc) {
+            widgets::prop_row(ui, "Animation", |ui| {
+                widgets::segmented(ui, &mut o.webp_animate, &[(true, "Animated"), (false, "Current frame")]);
+            });
+            webp_note = o.webp_animate;
+        }
         if o.format == Format::Webm {
+            widgets::prop_row(ui, "Colour", |ui| {
+                widgets::segmented(ui, &mut o.webm_compatible, &[(false, "Full"), (true, "Compatible")]);
+            });
+            ui.label(
+                RichText::new(if o.webm_compatible {
+                    "4:2:0 colour: plays everywhere (Safari, phones, hardware decoders); thin coloured lines and small text get soft."
+                } else {
+                    "Full colour resolution: crisp coloured edges and text. Plays in Chrome, Firefox, Edge and VLC; Safari and some phones need Compatible."
+                })
+                .size(theme::FONT_SM)
+                .color(TEXT_DIM),
+            );
             animation_note(app, ui, "AV1 video of the timeline, on the artboard background (white where it's transparent). Plays in browsers and most players.");
+        }
+        if webp_note {
+            animation_note(app, ui, "Animated WebP of the timeline, transparency kept: plays in browsers, chat apps and image viewers like an animated GIF, in full colour. Lossless suits flat artwork; Lossy is smaller for gradients and photos.");
         }
     } else {
         if opts.area == Area::AllArtboards && opts.format != Format::Pdf {

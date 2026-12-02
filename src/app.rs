@@ -388,6 +388,8 @@ pub struct App {
     pub plugins: crate::plugins::PluginHost,
     pub settings_saved: crate::settings::Settings,
     pub settings_last_save: f64,
+    /// The Agent window's agent (ACP), while it runs.
+    pub acp: Option<crate::acp::process::Chat>,
     /// Command requested from inside a panel closure, run after the UI pass.
     pub pending_cmd: Option<crate::commands::Cmd>,
     /// Agent (MCP) input and screenshots in flight.
@@ -533,6 +535,7 @@ impl App {
             plugins: crate::plugins::PluginHost::new(),
             settings_saved: Default::default(),
             settings_last_save: 0.0,
+            acp: None,
             pending_cmd: None,
             #[cfg(unix)]
             mcp: Default::default(),
@@ -826,6 +829,33 @@ impl App {
             ctx.copy_text(svg);
         }
         self.notify("Copied as SVG");
+    }
+
+    /// PNG of the selection at 2× (transparent background, effects and
+    /// shadows included), for pasting into chats, docs and other apps.
+    pub fn copy_png(&mut self, ctx: &egui::Context) {
+        match self.selection_png(2.0, 8000.0) {
+            Ok((png, w, h, rgba)) => {
+                if self.platform.clipboard.copy(vec![("image/png", png)]).is_err() {
+                    ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba));
+                }
+                self.notify(format!("Copied as PNG ({w} × {h} px)"));
+            }
+            Err(e) => self.notify(format!("Copy as PNG failed: {e}")),
+        }
+    }
+
+    /// The selection rendered at `scale` (at most `max_px` a side): PNG
+    /// bytes, size and straight RGBA.
+    pub fn selection_png(&mut self, scale: f64, max_px: f64) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
+        let doc = crate::io::export::selection_document(&self.doc, &self.selection, &mut self.fonts, false).ok_or("nothing visible selected")?;
+        let a = doc.primary();
+        let scale = scale.min(max_px / a.w.max(a.h).max(1.0));
+        let img = crate::io::export::rasterize(&doc, &mut self.fonts, scale)?;
+        let (w, h) = img.dimensions();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img.clone()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        Ok((png, w, h, img.into_raw()))
     }
 
     /// Paste from the system clipboard (or the in-process copy). With `at`,

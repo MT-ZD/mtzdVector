@@ -529,7 +529,7 @@ fn blend_steps_animate_from_zero() {
     app.doc.animation = Some(Timeline::default());
     let base = app.doc.clone();
     app.set_blend_steps(g, 10);
-    animation::capture_edits(&base, &mut app.doc, true, &[g]);
+    animation::capture_edits(&base, &mut app.doc, true, false, &[g]);
     let anim = app.doc.get(g).unwrap().anim.as_deref().unwrap().clone();
     // Seeking needs a key at 1 s: move the 10 there.
     assert_eq!(anim.track(Prop::BlendSteps).unwrap().keys.len(), 1);

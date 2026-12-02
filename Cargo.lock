@@ -2037,6 +2037,7 @@ dependencies = [
  "image",
  "kurbo",
  "libc",
+ "libwebp-sys",
  "lopdf",
  "lyon_tessellation",
  "moxcms",

@@ -2223,6 +2223,26 @@ mod app_tests {
     }
 
     #[test]
+    fn copy_as_png_renders_the_selection() {
+        let mut app = App::new(egui::Context::default(), None);
+        let mut r = Shape::new(ShapeKind::Rect { w: 40.0, h: 20.0, radii: [0.0; 4] });
+        r.transform = Affine::translate((300.0, 200.0));
+        r.fill = Some(Paint::Solid(Rgba::rgb(1.0, 0.0, 0.0)));
+        r.stroke = None;
+        let id = app.doc.add_shape(r);
+        app.selection = vec![id];
+        let (png, w, h, rgba) = app.selection_png(2.0, 8000.0).unwrap();
+        // Cropped to the shape, at 2×, opaque red on a transparent page.
+        assert_eq!((w, h), (80, 40));
+        assert_eq!(&rgba[(20 * 80 + 40) * 4..][..4], &[255, 0, 0, 255]);
+        let img = image::load_from_memory(&png).unwrap();
+        assert_eq!((img.width(), img.height()), (80, 40));
+        assert!(crate::commands::Cmd::CopyPng.enabled(&app));
+        app.selection.clear();
+        assert!(app.selection_png(2.0, 8000.0).is_err());
+    }
+
+    #[test]
     fn colour_wells_copy_and_paste() {
         use crate::document::{Gradient, GradientKind, Paint, Rgba};
         use crate::ui::studio::design::{well_clipboard, PaintRef, WellAction};

@@ -310,6 +310,14 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 open_agents = true;
             }
         });
+        widgets::prop_row(ui, "", |ui| {
+            widgets::tip_long(
+                ui.checkbox(&mut s.acp.enabled, "Agent window"),
+                "Agent window",
+                None,
+                "Chat with Claude (your Claude subscription, through Claude Code's login) or another ACP agent in a window here; it can see and edit the open document. Help › Agent opens it. Needs Node.js 22+",
+            );
+        });
         widgets::prop_row(ui, "Units", |ui| {
             let unit = s.default_unit;
             widgets::dropdown(ui, "pref_unit", format!("{}  {}", icon::RULER, unit.label()), 140.0, |ui| {
@@ -333,7 +341,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
             // Workspace back to defaults; preferences stay.
             let d = crate::settings::Settings::default();
             let keep = app.settings.clone();
-            let s = crate::settings::Settings { ui_scale: keep.ui_scale, nudge: keep.nudge, nudge_big: keep.nudge_big, autosave_secs: keep.autosave_secs, default_unit: keep.default_unit, keep_backup: keep.keep_backup, show_timeline: keep.show_timeline, agent_control: keep.agent_control, ..d };
+            let s = crate::settings::Settings { ui_scale: keep.ui_scale, nudge: keep.nudge, nudge_big: keep.nudge_big, autosave_secs: keep.autosave_secs, default_unit: keep.default_unit, keep_backup: keep.keep_backup, show_timeline: keep.show_timeline, agent_control: keep.agent_control, acp: keep.acp.clone(), ..d };
             app.apply_settings(s, ctx);
             // The studio dock remembers its width in egui's panel state.
             ctx.data_mut(|d| d.remove::<egui::containers::panel::PanelState>(egui::Id::new("studio")));

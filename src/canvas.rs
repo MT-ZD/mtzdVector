@@ -2251,6 +2251,29 @@ impl App {
         let sel_col = if !self.selection.is_empty() && self.selection.iter().all(|id| self.in_component(*id)) { theme::COMPONENT } else { accent };
         let thin = Stroke::new(1.0, sel_col);
 
+        // What an agent just did: its layers glow and fade.
+        #[cfg(unix)]
+        {
+            let now = self.now;
+            self.mcp.flashes.retain(|f| now - f.1 < crate::mcp::live::FLASH_SECS);
+            let flashes = self.mcp.flashes.clone();
+            for (id, at) in flashes {
+                let Some(s) = self.doc.get(id).cloned() else { continue };
+                let k = (1.0 - (now - at) / crate::mcp::live::FLASH_SECS).clamp(0.0, 1.0) as f32;
+                self.outline_visible(painter, &s, Stroke::new(1.0 + 2.0 * k, theme::AGENT.gamma_multiply(k)), None);
+                if let Some(b) = self.cache.update(&s, &mut self.fonts).bounds {
+                    let p = self.view.to_screen(b.origin()) + egui::vec2(0.0, -14.0);
+                    painter.text(p, egui::Align2::LEFT_BOTTOM, format!("{} Agent", egui_phosphor::regular::SPARKLE), egui::FontId::proportional(11.0), theme::AGENT.gamma_multiply(k));
+                }
+            }
+            if !self.mcp.flashes.is_empty() {
+                painter.ctx().request_repaint();
+            }
+            if let Some(s) = self.mcp.chip_hover.and_then(|id| self.doc.get(id)).cloned() {
+                self.outline_visible(painter, &s, Stroke::new(2.0, theme::AGENT), None);
+            }
+        }
+
         // Hover outline.
         if let Some(h) = self.hover {
             if !self.selection.contains(&h) && self.press.is_none() {

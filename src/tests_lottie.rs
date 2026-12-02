@@ -248,7 +248,7 @@ fn styles_round_trip() {
     m.stroke.as_mut().unwrap().dash_offset = 3.0;
     m.apply_transform(kurbo::Affine::translate((100.0, 0.0)));
     d.replace(m);
-    animation::capture_edits(&base, &mut d, true, &[id]);
+    animation::capture_edits(&base, &mut d, true, false, &[id]);
     animation::seek(&mut d, 0.0);
 
     let mut f = crate::fonts::FontManager::new(egui::Context::default());

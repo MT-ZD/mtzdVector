@@ -108,6 +108,12 @@ pub struct Options {
     /// SVG of an animated document: play the timeline with CSS animations
     /// (otherwise the frame at the playhead).
     pub svg_animate: bool,
+    /// WebM: 4:2:0 colour (plays on every decoder, Safari and hardware
+    /// included) instead of full colour resolution (crisper coloured edges).
+    pub webm_compatible: bool,
+    /// WebP of an animated document: play the timeline (otherwise the frame
+    /// at the playhead).
+    pub webp_animate: bool,
 }
 
 /// Starting points for PDF settings.
@@ -175,7 +181,7 @@ fn keeps_background(opts: &Options) -> bool {
 
 /// Whether the export plays the timeline (rather than one frame).
 pub fn is_animated(doc: &Document, opts: &Options) -> bool {
-    opts.format.is_animation() || (opts.format == Format::Svg && opts.svg_animate && crate::animation::has_any(doc))
+    opts.format.is_animation() || (opts.format == Format::Svg && opts.svg_animate && crate::animation::has_any(doc)) || (opts.format == Format::Webp && opts.webp_animate && crate::animation::has_any(doc))
 }
 
 /// The exported area at every frame of the timeline, and one closing frame
@@ -283,7 +289,7 @@ pub fn exported_size(doc: &Document, selection: &[u64], active: u64, opts: &Opti
 
 impl Default for Options {
     fn default() -> Self {
-        Options { format: Format::Png, area: Area::Artboard, scale: 1.0, background: true, quality: 90, webp_lossy: false, text_outlines: false, print: Default::default(), svg: Default::default(), pdf: Default::default(), svg_animate: true }
+        Options { format: Format::Png, area: Area::Artboard, scale: 1.0, background: true, quality: 90, webp_lossy: false, text_outlines: false, print: Default::default(), svg: Default::default(), pdf: Default::default(), svg_animate: true, webm_compatible: false, webp_animate: true }
     }
 }
 
@@ -351,7 +357,7 @@ pub fn selection_document_in(doc: &Document, ids: &[u64], b: Rect, keep_backgrou
 
 /// Render a document to straight-alpha RGBA at `scale`.
 pub fn rasterize(doc: &Document, fonts: &mut FontManager, scale: f64) -> Result<image::RgbaImage, String> {
-    let svg = super::svg::export(doc, fonts);
+    let svg = super::svg::for_raster(scale, || super::svg::export(doc, fonts));
     let (w, h) = raster_size(doc.primary(), None, scale);
     render_svg(&svg, w, h)
 }
@@ -457,7 +463,14 @@ fn pdf_options(opts: &Options, path: &Path) -> super::pdf::PdfOptions {
 fn write_animation(pages: &[Document], opts: &Options, path: &Path, fonts: &mut FontManager, progress: &mut dyn FnMut(usize, usize)) -> Result<(), String> {
     let (fps, _) = super::anim_export::timing(&pages[0]);
     let data = match opts.format {
-        Format::Webm => super::anim_export::webm(pages, fps, opts.scale, opts.quality, fonts, progress)?,
+        Format::Webm => {
+            let chroma = if opts.webm_compatible { super::webm::Chroma::Compatible } else { super::webm::Chroma::Full };
+            super::anim_export::webm(pages, fps, opts.scale, opts.quality, chroma, fonts, progress)?
+        }
+        Format::Webp => {
+            let looping = pages[0].animation.as_ref().is_none_or(|t| t.looping);
+            super::anim_export::webp(pages, fps, opts.scale, opts.webp_lossy, opts.quality, looping, fonts, progress)?
+        }
         Format::Lottie => {
             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             super::anim_export::lottie(pages, fps, &name, fonts).into_bytes()

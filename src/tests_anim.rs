@@ -30,7 +30,7 @@ fn edit(d: &mut Document, id: u64, record: bool, f: impl FnOnce(&mut Shape)) {
     let mut s = d.get(id).unwrap().clone();
     f(&mut s);
     d.replace(s);
-    capture_edits(&base, d, record, &[id]);
+    capture_edits(&base, d, record, false, &[id]);
 }
 
 #[test]
@@ -468,7 +468,7 @@ fn holding_still_at_the_end_of_a_drag_keeps_the_key() {
         let mut s = original.clone();
         s.apply_transform(Affine::translate((x, 0.0)));
         d.replace(s);
-        capture_edits(&base, &mut d, false, &[id]);
+        capture_edits(&base, &mut d, false, false, &[id]);
     }
     assert_eq!(d.get(id).unwrap().anim.as_deref().unwrap().track(Prop::Transform).unwrap().keys.len(), 2);
     seek(&mut d, 0.0);
@@ -719,10 +719,152 @@ fn webm_timing() {
     eprintln!("frames {:?} ({})", t0.elapsed(), pages.len());
     let t0 = Instant::now();
     let mut last = Instant::now();
-    let out = crate::io::anim_export::webm(&pages, 30.0, 1.0, 80, &mut f, &mut |a, b| {
+    let out = crate::io::anim_export::webm(&pages, 30.0, 1.0, 80, Default::default(), &mut f, &mut |a, b| {
         eprintln!("  {a}/{b} +{:?}", last.elapsed());
         last = Instant::now();
     })
     .unwrap();
     eprintln!("webm {:?} {} bytes", t0.elapsed(), out.len());
+}
+
+/// A large image drawn small rasterizes averaged (no aliasing), and SVG
+/// export keeps the original.
+#[test]
+fn shrunk_images_rasterize_smoothly() {
+    use crate::document::*;
+    let mut f = crate::fonts::FontManager::new(egui::Context::default());
+    // 4 px black / white stripes, 1000 px wide, drawn 100 px wide: finer
+    // than an output pixel, coarser than resvg's 4-tap filter.
+    let img = image::RgbaImage::from_fn(1000, 1000, |x, _| if (x / 4) % 2 == 0 { image::Rgba([0, 0, 0, 255]) } else { image::Rgba([255, 255, 255, 255]) });
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut d = Document::default();
+    d.set_size(100.0, 100.0);
+    d.images.insert(1, ImageAsset::from_encoded(png).unwrap());
+    let mut s = Shape::new(ShapeKind::Rect { w: 100.0, h: 100.0, radii: [0.0; 4] });
+    s.fill = Some(Paint::Image(ImageFill { image: 1, mode: ImageMode::Fill, scale: 1.0, opacity: 1.0 }));
+    s.stroke = None;
+    d.add_shape(s);
+    let r = crate::io::export::rasterize(&d, &mut f, 1.0).unwrap();
+    let lum: Vec<f64> = r.pixels().skip(100 * 50).take(100).map(|p| p[0] as f64).collect();
+    let (lo, hi) = lum[5..95].iter().fold((255.0f64, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(lo > 100.0 && hi < 155.0, "stripes should average to grey, got {lo}..{hi}");
+    // SVG export: the full 1000 px image.
+    let svg = crate::io::svg::export(&d, &mut f);
+    let b64 = svg.split("base64,").nth(1).unwrap().split('"').next().unwrap();
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 1000);
+}
+
+/// Animated WebP: every frame with its timing, the loop setting,
+/// transparency, and exact colours when lossless; "Current frame" stays still.
+#[test]
+fn animated_webp_export() {
+    use crate::io::export::{Format, Options, export};
+    let (mut d, _) = moving_doc();
+    let mut f = fonts();
+    let dir = std::env::temp_dir().join("mtzd-anim-webp-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("a.webp");
+    let opts = Options { format: Format::Webp, background: false, ..Default::default() };
+    assert!(crate::io::export::is_animated(&d, &opts));
+    let mut seen = 0;
+    crate::io::export::export_with_progress(&d, &[], d.primary().id, &opts, &p, &mut f, &mut |done, total| {
+        seen = done;
+        assert_eq!(total, 10);
+    })
+    .unwrap();
+    assert_eq!(seen, 10);
+    let data = std::fs::read(&p).unwrap();
+    assert_eq!(&data[..4], b"RIFF");
+    assert_eq!(&data[8..12], b"WEBP");
+    let anim = webp::AnimDecoder::new(&data).decode().unwrap();
+    assert_eq!(anim.len(), 10);
+    assert_eq!(anim.loop_count, if d.animation.as_ref().unwrap().looping { 0 } else { 1 });
+    let px = |fr: &webp::AnimFrame, x: u32, y: u32| {
+        let i = ((y * fr.width() + x) * 4) as usize;
+        let b = fr.get_image();
+        [b[i], b[i + 1], b[i + 2], b[i + 3]]
+    };
+    let first = anim.get_frame(0).unwrap();
+    assert_eq!((first.width(), first.height()), (320, 120));
+    // Timestamps are each frame's end: 100 ms apart at 10 fps.
+    let times: Vec<i32> = (0..10).map(|i| anim.get_frame(i).unwrap().get_time_ms()).collect();
+    assert_eq!(times, (1..=10).map(|i| i * 100).collect::<Vec<_>>());
+    let colours = |fr: &webp::AnimFrame| {
+        let mut set = std::collections::HashSet::new();
+        for y in 0..fr.height() {
+            for x in 0..fr.width() {
+                set.insert(px(fr, x, y));
+            }
+        }
+        set
+    };
+    let c0 = colours(&first);
+    assert!(c0.contains(&[255, 0, 0, 255]), "the red square, exactly");
+    assert!(c0.iter().any(|c| c[3] == 0), "transparent background");
+    let last = colours(&anim.get_frame(9).unwrap());
+    assert!(last.iter().any(|c| c[3] == 255 && c[2] > 200 && c[0] < 40), "turned blue by the end");
+    // Lossy is smaller here or about the same, and still animated.
+    let lossy = Options { webp_lossy: true, quality: 60, ..opts.clone() };
+    export(&d, &[], d.primary().id, &lossy, &p, &mut f).unwrap();
+    assert_eq!(webp::AnimDecoder::new(&std::fs::read(&p).unwrap()).decode().unwrap().len(), 10);
+    // Not looping: plays once.
+    d.animation.as_mut().unwrap().looping = false;
+    export(&d, &[], d.primary().id, &opts, &p, &mut f).unwrap();
+    assert_eq!(webp::AnimDecoder::new(&std::fs::read(&p).unwrap()).decode().unwrap().loop_count, 1);
+    // Current frame: a still WebP.
+    let still = Options { webp_animate: false, ..opts };
+    assert!(!crate::io::export::is_animated(&d, &still));
+    export(&d, &[], d.primary().id, &still, &p, &mut f).unwrap();
+    let img = image::load_from_memory(&std::fs::read(&p).unwrap()).unwrap();
+    assert_eq!((img.width(), img.height()), (320, 120));
+}
+
+/// Offset mode: moving an animated layer shifts every key by the move
+/// (no key at the playhead); without it the move is keyed.
+#[test]
+fn offset_moves_shift_the_whole_animation() {
+    let (mut d, id) = rect_doc();
+    // Keys: rest at 0 s, 200 px right and rotated at 1 s.
+    seek(&mut d, 1.0);
+    edit(&mut d, id, true, |s| s.apply_transform(Affine::translate((200.0, 0.0)) * Affine::rotate_about(0.5, kurbo::Point::new(60.0, 45.0))));
+    seek(&mut d, 0.0);
+    let at = |d: &mut Document, t: f64| {
+        seek(d, t);
+        pts(d, id)
+    };
+    let before: Vec<Vec<kurbo::Point>> = [0.0, 0.5, 1.0].iter().map(|t| at(&mut d, *t)).collect();
+    let keys = |d: &Document| d.get(id).unwrap().anim.as_ref().unwrap().track(Prop::Transform).unwrap().keys.len();
+    assert_eq!(keys(&d), 2);
+
+    // Offset: move by (50, 30) at 0.5 s.
+    let mut o = d.clone();
+    seek(&mut o, 0.5);
+    let base = o.clone();
+    let mut s = o.get(id).unwrap().clone();
+    s.apply_transform(Affine::translate((50.0, 30.0)));
+    o.replace(s);
+    capture_edits(&base, &mut o, false, true, &[id]);
+    assert_eq!(keys(&o), 2, "no key at the playhead");
+    for (i, t) in [0.0, 0.5, 1.0].iter().enumerate() {
+        let now = at(&mut o, *t);
+        for (a, b) in now.iter().zip(&before[i]) {
+            assert!((*a - *b - kurbo::Vec2::new(50.0, 30.0)).hypot() < 1e-6, "t {t}: {a:?} vs {b:?}");
+        }
+    }
+
+    // Keyed (default): the same move adds a key at 0.5 s; the ends stay.
+    seek(&mut d, 0.5);
+    let base = d.clone();
+    let mut s = d.get(id).unwrap().clone();
+    s.apply_transform(Affine::translate((50.0, 30.0)));
+    d.replace(s);
+    capture_edits(&base, &mut d, false, false, &[id]);
+    assert_eq!(keys(&d), 3);
+    let end = at(&mut d, 1.0);
+    for (a, b) in end.iter().zip(&before[2]) {
+        assert!((*a - *b).hypot() < 1e-6);
+    }
 }

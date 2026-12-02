@@ -19,6 +19,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x3D, 0x8B, 0xFD);
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x24, 0x4F, 0x8C);
 /// Main components and instances (layer icons, names, canvas outline).
 pub const COMPONENT: Color32 = Color32::from_rgb(0xA8, 0x85, 0xFF);
+/// What an AI agent touched (canvas flashes, chat chips).
+pub const AGENT: Color32 = Color32::from_rgb(0xD0, 0x7C, 0xFF);
 pub const TEXT: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE4);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8C, 0x8C, 0x8C);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5E, 0x5E, 0x5E);

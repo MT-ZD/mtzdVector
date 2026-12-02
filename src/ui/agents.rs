@@ -139,6 +139,45 @@ fn card(app: &mut App, ui: &mut Ui, agent: Agent, status: &Status, width: f32) {
     });
 }
 
+/// The in-app chat (ACP): switch, command, options.
+fn agent_window(app: &mut App, ui: &mut Ui, w: f32) {
+    egui::Frame::new().fill(theme::BG_INPUT).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(w - 26.0);
+        let s = &mut app.settings.acp;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::SPARKLE).size(20.0).color(if s.enabled { ACCENT } else { TEXT_FAINT }));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new("Chat with Claude here").size(theme::FONT_LG).strong().color(TEXT));
+                ui.label(RichText::new("Uses your Claude subscription through Claude Code's login (ACP). Needs Node.js 22+.").size(theme::FONT_SM).color(TEXT_DIM));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if s.enabled && small_button(ui, "Open", true, true).clicked() {
+                    app.ui.agent_chat.open = true;
+                    app.ui.agents.is_open = false;
+                }
+                ui.checkbox(&mut s.enabled, "On");
+            });
+        });
+        if !s.enabled {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Command").size(theme::FONT_SM).color(TEXT_DIM));
+            let r = ui.add(egui::TextEdit::singleline(&mut s.command).font(egui::TextStyle::Monospace).desired_width(w - 190.0));
+            super::widgets::tip_long(r, "Agent command", None, "Any ACP agent works (Gemini CLI: `gemini --experimental-acp`). Changes apply to the next chat");
+            if ui.add_enabled(s.command != crate::acp::DEFAULT_COMMAND, egui::Button::new("Reset")).clicked() {
+                s.command = crate::acp::DEFAULT_COMMAND.into();
+            }
+        });
+        ui.horizontal(|ui| {
+            super::widgets::tip(ui.checkbox(&mut s.canvas_tools, "Can see and edit the document"), "Gives the agent mtzdVector's tools (MCP) on this window", None);
+            super::widgets::tip(ui.checkbox(&mut s.attach_selection, "Send my selection"), "Each message carries the selected shapes' ids and bounds, and a picture of them", None);
+        });
+    });
+}
+
 fn fmt_ago(secs: u64) -> String {
     match secs {
         0..=4 => "now".into(),
@@ -186,6 +225,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             });
         });
+
+        section(ui, "Agent window");
+        agent_window(app, ui, w);
 
         section(ui, "Add to an agent");
         let statuses = app.ui.agents.statuses.clone();

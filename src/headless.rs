@@ -306,6 +306,36 @@ impl Session {
                 self.app.ui.tab[1] = nums.first().copied().unwrap_or(0.0) as usize;
                 self.frame(Vec::new());
             }
+            // Pretend an MCP agent called TOOL and it nudged layers (by index):
+            // the activity log and canvas flashes, for screenshots.
+            #[cfg(unix)]
+            "agentactivity" => {
+                let tool = words.get(1).ok_or("tool name")?.clone();
+                let shapes: Vec<u64> = self.app.doc.shapes().iter().map(|s| s.id).collect();
+                let ids: Vec<u64> = words.get(2).map(|w| w.split(',').filter_map(|i| i.parse::<usize>().ok()).filter_map(|i| shapes.get(i).copied()).collect()).unwrap_or_default();
+                self.app.checkpoint("agent");
+                for id in &ids {
+                    if let Some(mut s) = self.app.doc.get(*id).cloned() {
+                        s.apply_transform(kurbo::Affine::translate((20.0, 0.0)));
+                        self.app.doc.replace(s);
+                    }
+                }
+                let seq = self.app.mcp.next_seq;
+                self.app.mcp.next_seq += 1;
+                let now = self.app.now;
+                self.app.mcp.activity.push_front(crate::mcp::live::Activity { seq, at: std::time::Instant::now(), client: "test".into(), tool, error: None, touched: ids.clone(), deleted: 0 });
+                self.app.mcp.flashes.extend(ids.iter().map(|id| (*id, now)));
+                self.frame(Vec::new());
+            }
+            // Open the Agent window with this ACP agent command (no canvas tools).
+            "agentchat" => {
+                let acp = &mut self.app.settings.acp;
+                acp.enabled = true;
+                acp.canvas_tools = false;
+                acp.command = words[1..].join(" ");
+                self.app.ui.agent_chat.open = true;
+                self.frame(Vec::new());
+            }
             other => return Err(format!("unknown script command `{other}`")),
         }
         Ok(())

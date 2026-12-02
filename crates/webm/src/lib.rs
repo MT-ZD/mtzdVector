@@ -1,11 +1,24 @@
 //! WebM (AV1) video export: rav1e encoding plus a minimal Matroska writer.
 //!
-//! Output is 8-bit 4:2:0 BT.709 limited range. Odd sizes are padded up to
+//! Output is 8-bit BT.709 limited range, 4:4:4 (full colour resolution: AV1
+//! High profile, which software decoders such as dav1d in Chrome and Firefox
+//! play, but hardware decoders and Safari may not) or 4:2:0 (plays
+//! everywhere; thin saturated detail bleeds). Odd sizes are padded up to
 //! even by repeating the last row / column; the padded size is what the
 //! container reports.
 
 use rav1e::color::{ChromaSamplePosition, ColorDescription, ColorPrimaries, MatrixCoefficients, PixelRange, TransferCharacteristics};
 use rav1e::prelude::{ChromaSampling, Config, Context, EncoderConfig, EncoderStatus, FrameType, Rational, SceneDetectionSpeed, SpeedSettings};
+
+/// Colour resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Chroma {
+    /// Full: crisp coloured edges and small text (AV1 High profile).
+    #[default]
+    Full,
+    /// Halved both ways: plays on every decoder (AV1 Main profile).
+    Compatible,
+}
 
 /// Encoder speed preset (0 = slowest, 10 = fastest).
 const SPEED: u8 = 10;
@@ -16,7 +29,7 @@ const CLUSTER_MS: u64 = 5000;
 /// `quality` 1..=100 (higher = better/larger). Calls `progress(done, total)` after each frame.
 /// Odd `width` / `height` are padded up to even.
 #[allow(clippy::too_many_arguments)]
-pub fn encode(width: u32, height: u32, fps: f64, quality: u8, background: [u8; 3], frames: &mut dyn Iterator<Item = image::RgbaImage>, total: usize, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<u8>, String> {
+pub fn encode(width: u32, height: u32, fps: f64, quality: u8, chroma: Chroma, background: [u8; 3], frames: &mut dyn Iterator<Item = image::RgbaImage>, total: usize, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("Video size must be non-zero".into());
     }
@@ -25,6 +38,7 @@ pub fn encode(width: u32, height: u32, fps: f64, quality: u8, background: [u8; 3
     }
     let (w, h) = (width.div_ceil(2) as usize * 2, height.div_ceil(2) as usize * 2);
     let quality = quality.clamp(1, 100) as usize;
+    let full = chroma == Chroma::Full;
     // quality 1..=100 -> quantizer 255..=20.
     let quantizer = 255 - (quality - 1) * 235 / 99;
     // Rational time base (frame duration) from fps, e.g. 29.97 -> 1000/29970.
@@ -35,8 +49,8 @@ pub fn encode(width: u32, height: u32, fps: f64, quality: u8, background: [u8; 3
         height: h,
         time_base: Rational::new(1000, fps_milli),
         bit_depth: 8,
-        chroma_sampling: ChromaSampling::Cs420,
-        chroma_sample_position: ChromaSamplePosition::Vertical,
+        chroma_sampling: if full { ChromaSampling::Cs444 } else { ChromaSampling::Cs420 },
+        chroma_sample_position: if full { ChromaSamplePosition::Unknown } else { ChromaSamplePosition::Vertical },
         pixel_range: PixelRange::Limited,
         color_description: Some(ColorDescription { color_primaries: ColorPrimaries::BT709, transfer_characteristics: TransferCharacteristics::BT709, matrix_coefficients: MatrixCoefficients::BT709 }),
         low_latency: true,
@@ -56,13 +70,13 @@ pub fn encode(width: u32, height: u32, fps: f64, quality: u8, background: [u8; 3
 
     let mut packets: Vec<(u64, bool, Vec<u8>)> = Vec::new();
     let mut sent = 0usize;
-    let (cw, ch) = (w / 2, h / 2);
+    let (cw, ch) = if full { (w, h) } else { (w / 2, h / 2) };
     let (mut y, mut u, mut v) = (vec![0u8; w * h], vec![0u8; cw * ch], vec![0u8; cw * ch]);
     for img in frames {
         if img.width() != width || img.height() != height {
             return Err(format!("Frame {} is {}x{}, expected {width}x{height}", sent + 1, img.width(), img.height()));
         }
-        rgba_to_yuv(&img, background, w, h, &mut y, &mut u, &mut v);
+        rgba_to_yuv(&img, background, w, h, full, &mut y, &mut u, &mut v);
         let mut frame = ctx.new_frame();
         frame.planes[0].copy_from_raw_u8(&y, w, 1);
         frame.planes[1].copy_from_raw_u8(&u, cw, 1);
@@ -77,7 +91,7 @@ pub fn encode(width: u32, height: u32, fps: f64, quality: u8, background: [u8; 3
     }
     ctx.flush();
     drain(&mut ctx, &mut packets)?;
-    Ok(mux(w as u64, h as u64, fps, sent as u64, &codec_private, &packets))
+    Ok(mux(w as u64, h as u64, fps, full, sent as u64, &codec_private, &packets))
 }
 
 /// rav1e's fastest preset, plus cuts that matter little for flat vector art:
@@ -102,18 +116,21 @@ fn drain(ctx: &mut Context<u8>, out: &mut Vec<(u64, bool, Vec<u8>)>) -> Result<(
     }
 }
 
-/// Composite onto the background and convert to BT.709 limited-range 4:2:0
-/// (chroma sited left, i.e. co-located horizontally, between rows vertically).
-/// Fixed-point maths, split across threads in bands of row pairs.
-fn rgba_to_yuv(img: &image::RgbaImage, bg: [u8; 3], w: usize, h: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
-    let cw = w / 2;
+/// Composite onto the background and convert to BT.709 limited range: 4:4:4
+/// when `full`, else 4:2:0 (chroma sited left, i.e. co-located horizontally,
+/// between rows vertically). Fixed-point maths, split across threads in
+/// bands of row pairs.
+#[allow(clippy::too_many_arguments)]
+fn rgba_to_yuv(img: &image::RgbaImage, bg: [u8; 3], w: usize, h: usize, full: bool, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    // Chroma samples per row pair.
+    let cw = if full { 2 * w } else { w / 2 };
     let pairs = h / 2;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, pairs.max(1));
     let per = pairs.div_ceil(threads);
     std::thread::scope(|s| {
         let bands = y.chunks_mut(2 * w * per).zip(u.chunks_mut(cw * per)).zip(v.chunks_mut(cw * per));
         for (i, ((yb, ub), vb)) in bands.enumerate() {
-            s.spawn(move || yuv_band(img, bg, w, i * per, yb, ub, vb));
+            s.spawn(move || yuv_band(img, bg, w, full, i * per, yb, ub, vb));
         }
     });
 }
@@ -130,7 +147,8 @@ const U_K: [i32; 3] = [fx(-KR / (2.0 * (1.0 - KB)) * 224.0 / 255.0), fx(-KG / (2
 const V_K: [i32; 3] = [fx(0.5 * 224.0 / 255.0), fx(-KG / (2.0 * (1.0 - KR)) * 224.0 / 255.0), fx(-KB / (2.0 * (1.0 - KR)) * 224.0 / 255.0)];
 
 /// Convert the row pairs starting at `first_pair` into the band slices.
-fn yuv_band(img: &image::RgbaImage, bg: [u8; 3], w: usize, first_pair: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+#[allow(clippy::too_many_arguments)]
+fn yuv_band(img: &image::RgbaImage, bg: [u8; 3], w: usize, full: bool, first_pair: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     let (iw, ih) = (img.width() as usize, img.height() as usize);
     let raw = img.as_raw();
     let cw = w / 2;
@@ -148,7 +166,16 @@ fn yuv_band(img: &image::RgbaImage, bg: [u8; 3], w: usize, first_pair: usize, y:
                 rows[r * w + px] = rgb;
                 let l = Y_K[0] * rgb[0] + Y_K[1] * rgb[1] + Y_K[2] * rgb[2];
                 y[(2 * p + r) * w + px] = ((l + (16 << 16) + (1 << 15)) >> 16).clamp(0, 255) as u8;
+                if full {
+                    let dot = |m: [i32; 3]| ((m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2] + (128 << 16) + (1 << 15)) >> 16).clamp(0, 255) as u8;
+                    let i = (2 * p + r) * w + px;
+                    u[i] = dot(U_K);
+                    v[i] = dot(V_K);
+                }
             }
+        }
+        if full {
+            continue;
         }
         for cx in 0..cw {
             // [1 2 1] horizontally around the even column, averaged over two rows (sum of weights 8).
@@ -233,7 +260,8 @@ fn el_str(out: &mut Vec<u8>, id: u32, s: &str) {
 }
 
 /// Wrap the packets `(frame index, keyframe, data)` in a WebM container.
-fn mux(w: u64, h: u64, fps: f64, frames: u64, codec_private: &[u8], packets: &[(u64, bool, Vec<u8>)]) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn mux(w: u64, h: u64, fps: f64, full: bool, frames: u64, codec_private: &[u8], packets: &[(u64, bool, Vec<u8>)]) -> Vec<u8> {
     let ts = |i: u64| (i as f64 * 1000.0 / fps).round() as u64;
     let mut out = Vec::new();
 
@@ -257,8 +285,15 @@ fn mux(w: u64, h: u64, fps: f64, frames: u64, codec_private: &[u8], packets: &[(
 
     let mut colour = Vec::new();
     el_uint(&mut colour, 0x55B1, 1); // MatrixCoefficients: BT.709
-    el_uint(&mut colour, 0x55B7, 1); // ChromaSitingHorz: left
-    el_uint(&mut colour, 0x55B8, 2); // ChromaSitingVert: half
+    if full {
+        el_uint(&mut colour, 0x55B3, 0); // ChromaSubsamplingHorz: none
+        el_uint(&mut colour, 0x55B4, 0); // ChromaSubsamplingVert: none
+    } else {
+        el_uint(&mut colour, 0x55B3, 1); // ChromaSubsamplingHorz: halved
+        el_uint(&mut colour, 0x55B4, 1); // ChromaSubsamplingVert: halved
+        el_uint(&mut colour, 0x55B7, 1); // ChromaSitingHorz: left
+        el_uint(&mut colour, 0x55B8, 2); // ChromaSitingVert: half
+    }
     el_uint(&mut colour, 0x55B9, 1); // Range: broadcast (limited)
     el_uint(&mut colour, 0x55BA, 1); // TransferCharacteristics: BT.709
     el_uint(&mut colour, 0x55BB, 1); // Primaries: BT.709
@@ -331,7 +366,7 @@ mod tests {
 
     fn run(w: u32, h: u32, n: usize) -> Vec<u8> {
         let mut calls = 0;
-        let out = encode(w, h, 12.0, 70, [255, 255, 255], &mut frames(w, h, n), n, &mut |d, t| {
+        let out = encode(w, h, 12.0, 70, Chroma::Compatible, [255, 255, 255], &mut frames(w, h, n), n, &mut |d, t| {
             calls += 1;
             assert_eq!((d, t), (calls, n));
         })
@@ -350,6 +385,26 @@ mod tests {
         if let Ok(p) = std::env::var("WEBM_TEST_OUT") {
             std::fs::write(p, &out).unwrap();
         }
+    }
+
+    /// The av1C seq_profile: 0 Main (4:2:0), 1 High (4:4:4).
+    fn profile(out: &[u8]) -> u8 {
+        let i = out.windows(3).position(|w| w[0] == 0x63 && w[1] == 0xA2).unwrap();
+        // ID (2 bytes), size vint (1 byte for a short av1C), then 0x81, profile|level.
+        assert_eq!(out[i + 3], 0x81);
+        out[i + 4] >> 5
+    }
+
+    #[test]
+    fn webm_full_chroma_is_high_profile() {
+        let (w, h, n) = (64, 48, 6);
+        let full = encode(w, h, 12.0, 70, Chroma::Full, [255; 3], &mut frames(w, h, n), n, &mut |_, _| {}).unwrap();
+        let compatible = run(w, h, n);
+        assert_eq!(profile(&full), 1);
+        assert_eq!(profile(&compatible), 0);
+        // Container colour info: no subsampling vs halved.
+        assert!(full.windows(4).any(|x| x == [0x55, 0xB3, 0x81, 0x00]));
+        assert!(compatible.windows(4).any(|x| x == [0x55, 0xB3, 0x81, 0x01]));
     }
 
     #[test]
@@ -375,14 +430,18 @@ mod tests {
         for (px, ey, eu, ev) in cases {
             let img = image::RgbaImage::from_pixel(4, 4, image::Rgba(px));
             let (mut y, mut u, mut v) = ([0; 16], [0; 4], [0; 4]);
-            rgba_to_yuv(&img, [255; 3], 4, 4, &mut y, &mut u, &mut v);
+            rgba_to_yuv(&img, [255; 3], 4, 4, false, &mut y, &mut u, &mut v);
             assert!(y.iter().all(|&a| a == ey) && u.iter().all(|&a| a == eu) && v.iter().all(|&a| a == ev), "{px:?}: {y:?} {u:?} {v:?}");
+            // 4:4:4: the same values at every pixel.
+            let (mut y, mut u, mut v) = ([0; 16], [0; 16], [0; 16]);
+            rgba_to_yuv(&img, [255; 3], 4, 4, true, &mut y, &mut u, &mut v);
+            assert!(y.iter().all(|&a| a == ey) && u.iter().all(|&a| a == eu) && v.iter().all(|&a| a == ev), "4:4:4 {px:?}: {y:?} {u:?} {v:?}");
         }
     }
 
     #[test]
     fn webm_rejects_empty() {
         let mut it = std::iter::empty();
-        assert!(encode(16, 16, 10.0, 50, [0; 3], &mut it, 0, &mut |_, _| {}).is_err());
+        assert!(encode(16, 16, 10.0, 50, Chroma::Full, [0; 3], &mut it, 0, &mut |_, _| {}).is_err());
     }
 }

@@ -33,6 +33,7 @@ pub enum Cmd {
     Cut,
     Copy,
     CopySvg,
+    CopyPng,
     Paste,
     PasteHere,
     CopyStyle,
@@ -136,6 +137,8 @@ pub enum Cmd {
     Palette,
     Shortcuts,
     Agents,
+    AgentChat,
+    AgentMention,
     About,
     // Tools
     Tool(Tool),
@@ -240,12 +243,12 @@ impl Cmd {
     pub fn all() -> Vec<Cmd> {
         use Cmd::*;
         let mut v = vec![
-            New, Open, StartScreen, Save, SaveAs, Place, Export, ExportAgain, ExportSlices, Print, CloseTab, NextTab, PrevTab, Quit, Undo, Redo, Cut, Copy, CopySvg, Paste, PasteHere,
+            New, Open, StartScreen, Save, SaveAs, Place, Export, ExportAgain, ExportSlices, Print, CloseTab, NextTab, PrevTab, Quit, Undo, Redo, Cut, Copy, CopySvg, CopyPng, Paste, PasteHere,
             CopyStyle, PasteStyle, Duplicate, Delete, SelectAll, DeselectAll, Preferences, ConvertToCurves, ExpandStroke, ExpandOutlines, FlipH, FlipV, ToggleHidden,
             ToggleLocked, Rename, ArtboardSettings, NewArtboard, DuplicateArtboard, DeleteArtboard, NextArtboard, PrevArtboard, ZoomArtboard, Group, Ungroup, CreateComponent, DetachInstance, ResetInstance, GoToMain, BringToFront, BringForward, SendBackward, SendToBack, AlignLeft, AlignHCenter,
             AlignRight, AlignTop, AlignVCenter, AlignBottom, DistributeH, DistributeV, Union, Subtract, Intersect, Exclude, Flatten, MakeClip, ReleaseClip, AddAutoLayout, RemoveAutoLayout, MakeMask, MakeAlphaMask, ReleaseMask, BlendShapes, EnvelopeWarp, ExpandLive, ReleaseLive, TraceImage, NodesSmooth,
             NodesSharp, NodesCusp, DeleteNodes, ToggleClosed, BreakAtNode, JoinNodes, ReversePath, SimplifyPath, OffsetPath, TextAlignLeft, TextAlignCenter, TextAlignRight, ShowTypography, ConvertTextType, TextOnPath, ReleaseTextPath, LinkTextFrames, UnlinkTextFrames, ZoomIn,
-            ZoomOut, ZoomFit, Zoom100, ZoomSelection, ToggleRulers, ToggleTimeline, PlayPause, ToggleStudio, ToggleSnap, ToggleGuides, ToggleOutline, ToggleGrid, ClearGuides, Palette, Shortcuts, Agents, About,
+            ZoomOut, ZoomFit, Zoom100, ZoomSelection, ToggleRulers, ToggleTimeline, PlayPause, ToggleStudio, ToggleSnap, ToggleGuides, ToggleOutline, ToggleGrid, ClearGuides, Palette, Shortcuts, Agents, AgentChat, AgentMention, About,
         ];
         v.extend(Cmd::TOOLS);
         v.extend((0..10).map(Cmd::Opacity));
@@ -257,6 +260,7 @@ impl Cmd {
     pub fn available(self, app: &App) -> bool {
         match self {
             Cmd::Plugin(i) => app.plugins.cmd_on(i),
+            Cmd::AgentChat | Cmd::AgentMention => app.settings.acp.enabled,
             _ => true,
         }
     }
@@ -293,6 +297,7 @@ impl Cmd {
             Cut => "clipboard",
             Copy => "clipboard",
             CopySvg => "clipboard svg, copy code",
+            CopyPng => "clipboard png, image, bitmap, raster, screenshot",
             Paste => "clipboard, insert",
             PasteHere => "paste in place, paste at cursor",
             CopyStyle => "copy attributes, copy appearance, format painter",
@@ -376,6 +381,8 @@ impl Cmd {
             Palette => "command palette, search",
             Shortcuts => "hotkeys, keybindings, keys",
             Agents => "ai, mcp, claude, cursor, codex, gemini, assistant, automation, llm, copilot",
+            AgentChat => "ai, claude, chat, assistant, acp, ask, prompt, llm, copilot",
+            AgentMention => "ai, claude, ask about, reference, at, tag, chat",
             About => "version, info, credits",
             Tool(t) => {
                 use crate::app::Tool as T;
@@ -435,6 +442,7 @@ impl Cmd {
             Cut => m("Cut", icon::SCISSORS, &[ks!(CMD, X)], C::Edit, Canvas),
             Copy => m("Copy", icon::COPY, &[ks!(CMD, C)], C::Edit, Canvas),
             CopySvg => m("Copy as SVG", icon::FILE_SVG, &[ks!(CMD_SHIFT, C)], C::Edit, Canvas),
+            CopyPng => m("Copy as PNG", icon::FILE_PNG, &[], C::Edit, Canvas),
             Paste => m("Paste", icon::CLIPBOARD_TEXT, &[ks!(CMD, V)], C::Edit, Canvas),
             PasteHere => m("Paste Here", icon::CLIPBOARD, &[ks!(CMD_SHIFT, V)], C::Edit, Canvas),
             CopyStyle => m("Copy Style", icon::PAINT_BRUSH, &[ks!(CMD_ALT, C)], C::Edit, Canvas),
@@ -540,6 +548,8 @@ impl Cmd {
             Palette => m("Quick Actions…", icon::LIGHTNING, &[ks!(CMD, K)], C::Help, Global),
             Shortcuts => m("Keyboard Shortcuts", icon::KEYBOARD, &[ks!(CMD, Slash)], C::Help, Global),
             Agents => m("AI Agents…", icon::ROBOT, &[], C::Help, Global),
+            AgentChat => m("Agent", icon::SPARKLE, &[], C::Help, Global),
+            AgentMention => m("Mention in Agent", icon::AT, &[], C::Help, Canvas),
             About => m("About mtzdVector", icon::INFO, &[], C::Help, Global),
 
             Opacity(n) => {
@@ -603,9 +613,9 @@ impl Cmd {
             ClearGuides => !app.doc.guides.is_empty(),
             PlayPause => app.doc.animation.is_some(),
             Redo => app.history.can_redo(),
-            Cut | Copy | CopySvg | CopyStyle | Duplicate | ConvertToCurves | FlipH | FlipV | ToggleHidden | ToggleLocked
+            Cut | Copy | CopySvg | CopyPng | CopyStyle | Duplicate | ConvertToCurves | FlipH | FlipV | ToggleHidden | ToggleLocked
             | BringToFront | BringForward | SendBackward | SendToBack | AlignLeft | AlignHCenter | AlignRight | AlignTop | AlignVCenter
-            | AlignBottom | ZoomSelection | DeselectAll => has,
+            | AlignBottom | ZoomSelection | DeselectAll | AgentMention => has,
             Delete => has || app.pen.is_some() || (app.artboard_selected && app.doc.artboards.len() > 1) || (app.tool == crate::app::Tool::Node && !app.node_sel.is_empty()),
             Rename => n == 1,
             DeleteArtboard => app.doc.artboards.len() > 1,
@@ -652,6 +662,7 @@ impl Cmd {
         match self {
             Cmd::ToggleRulers => Some(app.ui.show_rulers),
             Cmd::ToggleTimeline => Some(app.settings.show_timeline),
+            Cmd::AgentChat => Some(app.ui.agent_chat.open),
             Cmd::ToggleStudio => Some(app.ui.show_studio),
             Cmd::ToggleSnap => Some(app.snap),
             Cmd::ToggleGuides => Some(app.ui.show_guides),
@@ -691,6 +702,7 @@ impl Cmd {
             }
             Copy => app.copy(ctx),
             CopySvg => app.copy_svg_only(ctx),
+            CopyPng => app.copy_png(ctx),
             Paste => app.paste(ctx, None),
             PasteHere => {
                 let at = app.menu_anchor_doc.or(app.cursor_doc).or_else(|| Some(app.view_center_doc()));
@@ -849,6 +861,11 @@ impl Cmd {
             Palette => app.ui.open_palette(),
             Shortcuts => app.ui.shortcuts_open = true,
             Agents => app.ui.agents.open(),
+            AgentChat => app.ui.agent_chat.open = !app.ui.agent_chat.open,
+            AgentMention => {
+                let ids = app.selection.clone();
+                crate::ui::agent_chat::mention_layers(app, &ids);
+            }
             About => app.ui.about_open = true,
             Tool(t) => app.set_tool(t),
             Opacity(k) => app.set_opacity(if k == 0 { 1.0 } else { k as f32 / 10.0 }),

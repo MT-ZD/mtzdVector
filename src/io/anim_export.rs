@@ -89,10 +89,121 @@ fn items<'a>(pages: &'a [Document], fonts: &mut FontManager, real_text: bool) ->
 }
 
 // ---------------------------------------------------------------------------
+// Animated WebP
+// ---------------------------------------------------------------------------
+
+/// Render `frames` at `w` × `h` (`scale` px per unit), a batch at a time on
+/// worker threads, handing each to `each` in order.
+fn raster_frames(frames: &[Document], w: u32, h: u32, scale: f64, fonts: &mut FontManager, each: &mut dyn FnMut(image::RgbaImage) -> Result<(), String>) -> Result<(), String> {
+    let batch = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    for chunk in frames.chunks(batch) {
+        let svgs: Vec<String> = chunk.iter().map(|d| super::svg::for_raster(scale, || super::svg::export(d, fonts))).collect();
+        let images: Vec<Result<image::RgbaImage, String>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = svgs.iter().map(|svg| s.spawn(move || super::export::render_svg(svg, w, h))).collect();
+            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("frame rendering crashed".into()))).collect()
+        });
+        for img in images {
+            each(img?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Animated WebP of the timeline: lossless, or lossy at `quality`; frames
+/// go to libwebp's animation encoder as they render (it stores only what
+/// changed between frames). Transparent where the pages are.
+#[allow(clippy::too_many_arguments)]
+pub fn webp(pages: &[Document], fps: f64, scale: f64, lossy: bool, quality: u8, looping: bool, fonts: &mut FontManager, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<u8>, String> {
+    use libwebp_sys as w;
+    let frames = &pages[..pages.len().saturating_sub(1).max(1)];
+    let (pw, ph) = super::export::raster_size(frames[0].primary(), None, scale);
+    if pw > 16383 || ph > 16383 {
+        return Err(format!("{pw} × {ph} px is larger than WebP allows (16383 px a side)"));
+    }
+    let mut config = w::WebPConfig::new().map_err(|_| "WebP setup failed")?;
+    if lossy {
+        config.quality = quality.clamp(1, 100) as f32;
+        config.method = 4;
+    } else {
+        config.lossless = 1;
+        // Effort, not quality, in lossless mode.
+        config.quality = 50.0;
+        config.method = 2;
+    }
+    config.thread_level = 1;
+    // SAFETY: plain libwebp calls on values it initialised; every picture is
+    // freed after it's added, the encoder on every path out.
+    unsafe {
+        if w::WebPValidateConfig(&config) == 0 {
+            return Err("WebP settings rejected".into());
+        }
+        let mut opts = std::mem::MaybeUninit::<w::WebPAnimEncoderOptions>::uninit();
+        if w::WebPAnimEncoderOptionsInitInternal(opts.as_mut_ptr(), w::WEBP_MUX_ABI_VERSION as i32) == 0 {
+            return Err("WebP setup failed".into());
+        }
+        let mut opts = opts.assume_init();
+        opts.anim_params.loop_count = if looping { 0 } else { 1 };
+        // Lossy: let each frame pick lossless where that's smaller (flat art).
+        opts.allow_mixed = lossy as i32;
+        let enc = w::WebPAnimEncoderNewInternal(pw as i32, ph as i32, &opts, w::WEBP_MUX_ABI_VERSION as i32);
+        if enc.is_null() {
+            return Err("WebP setup failed".into());
+        }
+        let error = |enc: *mut w::WebPAnimEncoder| {
+            let e = w::WebPAnimEncoderGetError(enc);
+            let msg = if e.is_null() { String::new() } else { std::ffi::CStr::from_ptr(e).to_string_lossy().into_owned() };
+            format!("WebP encoding failed{}", if msg.is_empty() { String::new() } else { format!(": {msg}") })
+        };
+        let ts = |i: usize| (i as f64 * 1000.0 / fps).round() as i32;
+        let total = frames.len();
+        let mut i = 0usize;
+        let r = raster_frames(frames, pw, ph, scale, fonts, &mut |img| {
+            let mut pic = std::mem::MaybeUninit::<w::WebPPicture>::uninit();
+            if w::WebPPictureInitInternal(pic.as_mut_ptr(), w::WEBP_ENCODER_ABI_VERSION as i32) == 0 {
+                return Err("WebP setup failed".into());
+            }
+            let mut pic = pic.assume_init();
+            pic.use_argb = 1;
+            pic.width = pw as i32;
+            pic.height = ph as i32;
+            if w::WebPPictureImportRGBA(&mut pic, img.as_raw().as_ptr(), (pw * 4) as i32) == 0 {
+                w::WebPPictureFree(&mut pic);
+                return Err("WebP: out of memory".into());
+            }
+            let ok = w::WebPAnimEncoderAdd(enc, &mut pic, ts(i), &config);
+            w::WebPPictureFree(&mut pic);
+            if ok == 0 {
+                return Err(error(enc));
+            }
+            i += 1;
+            progress(i, total);
+            Ok(())
+        });
+        if let Err(e) = r {
+            w::WebPAnimEncoderDelete(enc);
+            return Err(e);
+        }
+        // The end time sets the last frame's duration.
+        if w::WebPAnimEncoderAdd(enc, std::ptr::null_mut(), ts(total), std::ptr::null()) == 0 {
+            let e = error(enc);
+            w::WebPAnimEncoderDelete(enc);
+            return Err(e);
+        }
+        let mut data = w::WebPData::default();
+        let ok = w::WebPAnimEncoderAssemble(enc, &mut data);
+        let out = if ok != 0 && !data.bytes.is_null() { Ok(std::slice::from_raw_parts(data.bytes, data.size).to_vec()) } else { Err(error(enc)) };
+        w::WebPDataClear(&mut data);
+        w::WebPAnimEncoderDelete(enc);
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
 // WebM
 // ---------------------------------------------------------------------------
 
-pub fn webm(pages: &[Document], fps: f64, scale: f64, quality: u8, fonts: &mut FontManager, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<u8>, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn webm(pages: &[Document], fps: f64, scale: f64, quality: u8, chroma: super::webm::Chroma, fonts: &mut FontManager, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<u8>, String> {
     let frames = &pages[..pages.len().saturating_sub(1).max(1)];
     let (w, h) = super::export::raster_size(frames[0].primary(), None, scale);
     if (w as u64) * (h as u64) > 36_000_000 {
@@ -110,7 +221,7 @@ pub fn webm(pages: &[Document], fps: f64, scale: f64, quality: u8, fonts: &mut F
     let mut iter = std::iter::from_fn(|| {
         if ready.is_empty() && next < frames.len() && error.is_none() {
             let end = (next + batch).min(frames.len());
-            let svgs: Vec<String> = frames[next..end].iter().map(|d| super::svg::export(d, fonts)).collect();
+            let svgs: Vec<String> = frames[next..end].iter().map(|d| super::svg::for_raster(scale, || super::svg::export(d, fonts))).collect();
             next = end;
             let images: Vec<_> = std::thread::scope(|s| {
                 let jobs: Vec<_> = svgs.iter().map(|svg| s.spawn(move || super::export::render_svg(svg, w, h))).collect();
@@ -128,7 +239,7 @@ pub fn webm(pages: &[Document], fps: f64, scale: f64, quality: u8, fonts: &mut F
         }
         ready.pop_front()
     });
-    let out = super::webm::encode(w, h, fps, quality, [c(bg.r), c(bg.g), c(bg.b)], &mut iter, frames.len(), progress)?;
+    let out = super::webm::encode(w, h, fps, quality, chroma, [c(bg.r), c(bg.g), c(bg.b)], &mut iter, frames.len(), progress)?;
     match error {
         Some(e) => Err(e),
         None => Ok(out),

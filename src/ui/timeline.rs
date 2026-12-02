@@ -93,6 +93,22 @@ fn transport(app: &mut App, ui: &mut Ui, rect: Rect) {
             app.doc.animation = Some(Timeline::default());
         }
     }
+    let offset = app.anim.offset_moves;
+    let r = widgets::mini_icon(ui, if offset { icon::ARROWS_OUT_CARDINAL } else { icon::DIAMOND }, if offset { theme::ACCENT } else { TEXT_DIM });
+    let r = widgets::tip_long(
+        r,
+        if offset { "Moves offset the animation" } else { "Moves make keys" },
+        None,
+        if offset {
+            "Moving, rotating or scaling a layer shifts its whole animation: every key moves with it. Click to key moves at the playhead instead."
+        } else {
+            "Moving, rotating or scaling an animated layer keys it at the playhead. Click to make moves shift the whole animation instead (every key moves by the same amount)."
+        },
+    );
+    if r.clicked() {
+        app.anim_sync();
+        app.anim.offset_moves = !offset;
+    }
     let frame_no = (tl.time * tl.fps).round() as i64;
     ui.label(RichText::new(format!("{:.2} s", tl.time)).size(theme::FONT_MD).color(theme::TEXT).monospace());
     ui.label(RichText::new(format!("frame {frame_no}")).size(theme::FONT_SM).color(TEXT_FAINT));

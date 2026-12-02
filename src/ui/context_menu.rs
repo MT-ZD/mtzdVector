@@ -97,7 +97,11 @@ fn contents(app: &mut App, ui: &mut Ui) {
         cmd_item(ui, app, Cmd::ArtboardSettings);
         return;
     }
-    cmd_items(ui, app, &[Cmd::Cut, Cmd::Copy, Cmd::CopySvg, Cmd::Paste, Cmd::PasteHere]);
+    if Cmd::AgentMention.available(app) {
+        cmd_item(ui, app, Cmd::AgentMention);
+        ui.separator();
+    }
+    cmd_items(ui, app, &[Cmd::Cut, Cmd::Copy, Cmd::CopySvg, Cmd::CopyPng, Cmd::Paste, Cmd::PasteHere]);
     ui.separator();
     cmd_items(ui, app, &[Cmd::CopyStyle, Cmd::PasteStyle]);
     ui.separator();

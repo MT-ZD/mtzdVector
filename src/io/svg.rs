@@ -361,6 +361,90 @@ impl Default for SvgOptions {
 }
 
 thread_local! {
+    /// Pixels per document unit when the SVG is about to be rasterized
+    /// (resvg): embedded images are then reduced to about the size they
+    /// appear at. resvg samples a large image shrunk many times over
+    /// without averaging, so it comes out jagged and shimmers in video.
+    static RASTER_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Export for rasterizing at `scale` pixels per document unit (see `RASTER_SCALE`).
+pub fn for_raster<R>(scale: f64, f: impl FnOnce() -> R) -> R {
+    let prev = RASTER_SCALE.with(|c| c.replace(Some(scale)));
+    let r = f();
+    RASTER_SCALE.with(|c| c.set(prev));
+    r
+}
+
+/// Reduced images by (pixels, size, target size): data URIs.
+static REDUCED: std::sync::Mutex<Option<std::collections::HashMap<(usize, u32, u32, usize, u32, u32), std::sync::Arc<String>>>> = std::sync::Mutex::new(None);
+
+/// `data:` URI for `asset` drawn `drawn_w` × `drawn_h` document units:
+/// the original, or (when rasterizing) a copy reduced to about the pixels
+/// it covers. Sizes step by sixteenths of an octave, so a zoom animation reuses a
+/// few copies, and stay at least as large as needed.
+fn image_href(asset: &crate::document::ImageAsset, drawn_w: f64, drawn_h: f64) -> String {
+    let full = || format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(asset.png_bytes()));
+    let Some(scale) = RASTER_SCALE.with(|c| c.get()) else { return full() };
+    let need = (drawn_w * scale).abs().max((drawn_h * scale).abs() * asset.width as f64 / asset.height.max(1) as f64).max(1.0);
+    let f = asset.width as f64 / need;
+    if !f.is_finite() || f < 1.5 {
+        return full();
+    }
+    let k = 2f64.powf((f.log2() * 16.0).floor() / 16.0);
+    let (tw, th) = (((asset.width as f64 / k).round() as u32).max(1), ((asset.height as f64 / k).round() as u32).max(1));
+    let key = (asset.rgba.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize), asset.width, asset.height, asset.encoded.len(), tw, th);
+    if key.0 != 0
+        && let Some(h) = REDUCED.lock().unwrap().as_ref().and_then(|m| m.get(&key))
+    {
+        return h.to_string();
+    }
+    let Some(img) = (match &asset.rgba {
+        Some(px) => image::RgbaImage::from_raw(asset.width, asset.height, px.as_ref().clone()),
+        None => image::load_from_memory(&asset.encoded).ok().map(|i| i.to_rgba8()),
+    }) else {
+        return full();
+    };
+    let small = reduce(&img, tw, th);
+    let mut png = Vec::new();
+    if small.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
+        return full();
+    }
+    let href = std::sync::Arc::new(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png)));
+    if key.0 != 0 {
+        let mut g = REDUCED.lock().unwrap();
+        let m = g.get_or_insert_with(Default::default);
+        if m.len() >= 32 {
+            m.clear();
+        }
+        m.insert(key, href.clone());
+    }
+    href.to_string()
+}
+
+/// Shrink by area averaging on premultiplied colour (no dark fringes
+/// where the image turns transparent).
+pub fn reduce(img: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    let mut pre = img.clone();
+    for p in pre.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
+        }
+    }
+    let mut out = image::imageops::resize(&pre, w, h, image::imageops::FilterType::Lanczos3);
+    for p in out.pixels_mut() {
+        let a = p[3] as u32;
+        if a > 0 {
+            for c in 0..3 {
+                p[c] = ((p[c] as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    out
+}
+
+thread_local! {
     /// Layer ids of the export in progress: on, and those used so far.
     static IDS: std::cell::RefCell<(bool, std::collections::HashSet<String>)> = std::cell::RefCell::new((true, Default::default()));
 }
@@ -563,7 +647,6 @@ fn tag_item(tag: bool, i: usize, start: usize, body: &mut String) {
 fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, String) {
     let mut defs = String::new();
     let mut body = String::new();
-    let b64 = base64::engine::general_purpose::STANDARD;
     // Open effect groups: (item index, body offset where their members start).
     let mut open: Vec<(usize, usize)> = Vec::new();
     for (i, item) in items.iter().enumerate() {
@@ -603,9 +686,19 @@ fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, Str
         match &s.fill {
             Some(Paint::Image(img)) if doc.images.contains_key(&img.image) => {
                 let asset = &doc.images[&img.image];
-                let href = format!("data:image/png;base64,{}", b64.encode(asset.png_bytes()));
                 let lb = render::shape_local_bounds(s, &item.path);
                 let (iw, ih) = (asset.width as f64, asset.height as f64);
+                // How large the image ends up: its rect, then the transform.
+                let [a, b, c, d2, _, _] = s.transform.as_coeffs();
+                let (sx, sy) = ((a * a + b * b).sqrt(), (c * c + d2 * d2).sqrt());
+                let drawn = if img.mode == ImageMode::Tile {
+                    let sc = img.scale.max(0.01) as f64;
+                    (iw * sc * sx, ih * sc * sy)
+                } else {
+                    let r = render::image_rect(img.mode, lb, iw, ih);
+                    (r.width() * sx, r.height() * sy)
+                };
+                let href = image_href(asset, drawn.0, drawn.1);
                 body.push_str(&format!("  <g{id}{opacity}{filter}>\n"));
                 if img.mode == ImageMode::Tile {
                     let sc = img.scale.max(0.01) as f64;
