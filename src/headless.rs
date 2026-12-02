@@ -308,7 +308,6 @@ impl Session {
             }
             // Pretend an MCP agent called TOOL and it nudged layers (by index):
             // the activity log and canvas flashes, for screenshots.
-            #[cfg(unix)]
             "agentactivity" => {
                 let tool = words.get(1).ok_or("tool name")?.clone();
                 let shapes: Vec<u64> = self.app.doc.shapes().iter().map(|s| s.id).collect();

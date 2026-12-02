@@ -197,7 +197,7 @@ pub fn import(path: &Path) -> Result<Document, String> {
     // (or symlinked) by another user.
     let dir = private_temp_dir()?;
     let tmp = dir.join("import.pdf");
-    let out = Command::new("gs")
+    let out = crate::platform::quiet(&mut Command::new(ghostscript()))
         .args(["-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-dEPSCrop", "-dNoOutputFonts", "-sDEVICE=pdfwrite"])
         .arg(format!("-sOutputFile={}", tmp.display()))
         .arg(path)
@@ -211,14 +211,38 @@ pub fn import(path: &Path) -> Result<Document, String> {
     doc
 }
 
+/// The Ghostscript command: `gs`, or on Windows `gswin64c` from PATH or
+/// its install folder (`C:\Program Files\gs\gs10.x\bin`, newest first).
+fn ghostscript() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        if let Some(Ok(rd)) = std::env::var_os("ProgramFiles").map(|pf| std::fs::read_dir(std::path::Path::new(&pf).join("gs"))) {
+            let mut installed: Vec<_> = rd.flatten().map(|e| e.path().join("bin")).collect();
+            installed.sort();
+            dirs.extend(installed.into_iter().rev());
+        }
+        if let Some(p) = dirs.iter().find_map(|d| crate::platform::exe_in(d, "gswin64c")) {
+            return p;
+        }
+    }
+    "gs".into()
+}
+
 /// A new directory only this user can access.
 pub(super) fn private_temp_dir() -> Result<std::path::PathBuf, String> {
+    #[cfg(unix)]
     use std::os::unix::fs::DirBuilderExt;
     let base = std::env::temp_dir();
     for i in 0..100u32 {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
         let dir = base.join(format!("mtzd-vector-{}-{nanos:x}-{i}", std::process::id()));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut b = std::fs::DirBuilder::new();
+        // Windows' temp dir is already the user's own.
+        #[cfg(unix)]
+        b.mode(0o700);
+        match b.create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),

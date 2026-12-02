@@ -10,8 +10,10 @@
 //! clipboard plus an in-process copy.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::io::Read;
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use kurbo::{Affine, Rect};
@@ -25,6 +27,7 @@ pub const MIME_INTERNAL: &str = "application/x-mtzd-vector";
 pub const MIME_SVG: &str = "image/svg+xml";
 pub const MIME_URI_LIST: &str = "text/uri-list";
 const IMAGE_MIMES: [&str; 5] = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const TEXT_MIMES: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"];
 
 /// Lossless clipboard payload exchanged between app instances.
@@ -122,6 +125,7 @@ pub enum ClipContent {
 }
 
 /// Choose the best MIME type to read from the offered ones.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn choose_mime(offered: &[String]) -> Option<String> {
     let has = |m: &str| offered.iter().any(|o| o == m);
     if has(MIME_INTERNAL) {

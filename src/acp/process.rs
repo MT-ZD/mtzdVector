@@ -64,6 +64,11 @@ impl Chat {
             return Err("No agent command set (Help › AI Agents)".into());
         }
         let program = words[0].clone();
+        // `npm` is `npm.cmd` on Windows, which Command won't find by itself.
+        #[cfg(windows)]
+        if let Some(p) = crate::mcp::install::which(&program) {
+            words[0] = p.to_string_lossy().into_owned();
+        }
         if in_flatpak() {
             let mut w = vec!["flatpak-spawn".to_string(), "--host".into(), format!("--directory={}", cwd.display())];
             w.append(&mut words);
@@ -75,9 +80,10 @@ impl Chat {
             cmd.current_dir(cwd);
         }
         // Its own process group, so stopping it stops what it started too
-        // (npx → node).
+        // (npm → node).
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::platform::quiet(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 if program == "npm" || program == "npx" {
@@ -177,7 +183,10 @@ impl Drop for Chat {
             unsafe {
                 libc::kill(-(c.id() as i32), libc::SIGTERM);
             }
-            #[cfg(not(unix))]
+            // npm.cmd → node: stop the whole tree.
+            #[cfg(windows)]
+            let _ = crate::platform::quiet(Command::new("taskkill").args(["/T", "/F", "/PID", &c.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            #[cfg(not(any(unix, windows)))]
             let _ = c.kill();
             // Reap it off the UI thread.
             std::thread::spawn(move || {

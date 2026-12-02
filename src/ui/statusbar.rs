@@ -51,7 +51,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 14.0;
             let mono = |s: String| RichText::new(s).size(theme::FONT_SM).color(TEXT_DIM);
             unit_menu(app, ui);
-            #[cfg(unix)]
             agent_chip(app, ui);
             ui.label(mono(format!("{} selected · {} objects", app.selection.len(), app.doc.shapes().len())));
             let f = crate::units::fmt_value;
@@ -133,7 +132,6 @@ pub fn unit_menu(app: &mut App, ui: &mut Ui) {
 }
 
 /// While an agent is connected: who, and what it is doing (click: Agents dialog).
-#[cfg(unix)]
 fn agent_chip(app: &mut App, ui: &mut Ui) {
     let clients = crate::mcp::live::clients();
     if clients.is_empty() {

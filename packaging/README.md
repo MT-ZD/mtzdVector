@@ -43,6 +43,14 @@ The AppImage contains the app only, so build it on an old distro: it needs
 that distro's glibc or newer. On start it registers the `.AppImage` file
 itself as the launcher and thumbnailer.
 
+## Windows
+
+CI builds `mtzd-vector.exe` with MSVC (`windows` job in
+`.github/workflows/build.yml`) and zips it with the license and readme.
+`build.rs` embeds `windows/mtzd-vector.ico` (made from `logo.svg`) as the
+exe icon. Release builds are GUI programs (no console window); command-line
+modes such as `--export` attach to the terminal they were started from.
+
 ## Native builds
 
 A native binary registers itself on start (and with `--install-desktop`):

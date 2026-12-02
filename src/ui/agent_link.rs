@@ -220,7 +220,6 @@ pub fn typing_query(text: &str) -> Option<&str> {
 /// (`activity`, newest first): each takes the oldest unclaimed call of the
 /// same tool from `floor` on. Fills `claimed` (tool call id -> touched
 /// layers, deleted count).
-#[cfg(unix)]
 pub fn link(
     entries: &[crate::acp::Entry],
     activity: &std::collections::VecDeque<crate::mcp::live::Activity>,
@@ -371,7 +370,6 @@ mod tests {
         assert_eq!(friendly("add_svg", None), "Drew shapes");
     }
 
-    #[cfg(unix)]
     #[test]
     fn tool_calls_pair_with_what_they_did() {
         use crate::acp::{Entry, ToolCall, ToolStatus};

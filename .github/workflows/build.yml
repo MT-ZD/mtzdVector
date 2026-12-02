@@ -1,4 +1,4 @@
-# Linux packages (tarball, AppImage, Flatpak), added to the GitHub Release
+# Linux packages (tarball, AppImage, Flatpak) and a Windows zip, added to the GitHub Release
 # when a tag like v0.1.0 appears (the release is created if there is none).
 # Running it by hand leaves them as
 # workflow artifacts instead.
@@ -80,10 +80,41 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Smoke test
+        # A CPU render (the runner has no GPU for the window).
+        run: |
+          target/release/mtzd-vector.exe --export logo.svg -o "$RUNNER_TEMP/logo.png"
+          test -s "$RUNNER_TEMP/logo.png"
+      - name: Package
+        run: |
+          label="${GITHUB_REF_NAME//\//-}"
+          [ "$GITHUB_REF_TYPE" = tag ] || label="${GITHUB_SHA::7}"
+          name="mtzd-vector-$label-windows-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/mtzd-vector.exe LICENSE README.md "dist/$name/"
+          cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null && rm -r "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: [build, flatpak]
+    needs: [build, flatpak, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

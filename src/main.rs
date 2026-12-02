@@ -1,3 +1,7 @@
+// A GUI program on Windows (no console window); CLI modes attach to the
+// terminal they were started from (see `main`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod acp;
 mod animation;
 mod app;
@@ -66,6 +70,14 @@ static WAKE: Wake = Wake(std::sync::OnceLock::new());
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Print to the terminal for command-line use. Not for --mcp: its
+    // stdio is the agent's pipe.
+    #[cfg(windows)]
+    if !args.iter().any(|a| a == "--mcp") && args.iter().any(|a| a.starts_with("--")) {
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Some(i) = args.iter().position(|a| a == "--write-icons") {
         let dir = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "hicolor".into());
@@ -134,11 +146,10 @@ fn main() -> eframe::Result {
     let mut files: Vec<std::path::PathBuf> = args.iter().filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from).collect();
     // A running instance opens the files instead (unless --new-window).
     // The wake-up is wired once the window's egui context exists.
-    #[cfg(unix)]
-    if !args.iter().any(|a| a == "--new-window") {
-        if let platform::single::Role::Forwarded = platform::single::claim(&files, || WAKE.with_ctx(|c| c.request_repaint())) {
-            return Ok(());
-        }
+    if !args.iter().any(|a| a == "--new-window")
+        && let platform::single::Role::Forwarded = platform::single::claim(&files, || WAKE.with_ctx(|c| c.request_repaint()))
+    {
+        return Ok(());
     }
     let file = (!files.is_empty()).then(|| files.remove(0));
     // Wayland shows the icon and app name from the desktop entry.
@@ -155,7 +166,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: viewport
             .with_title("mtzdVector")
-            .with_app_id(platform::desktop::APP_ID)
+            .with_app_id(platform::APP_ID)
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0])
             // The menu bar is the title bar (ui::window draws the frame).
@@ -178,7 +189,6 @@ fn main() -> eframe::Result {
             app.platform = platform::Platform::init(cc, app.settings.tablet);
             WAKE.set(cc.egui_ctx.clone());
             // Agents (`--mcp`) drive this window through a socket.
-            #[cfg(unix)]
             mcp::live::listen(|| WAKE.with_ctx(|c| c.request_repaint()));
             for f in files {
                 app.open_path(f);

@@ -109,12 +109,11 @@ fn render_returns_png() {
 
 /// The whole live chain without a window: server → socket → the app's
 /// end-of-frame tick (and raw-input hook for agent input).
-#[cfg(unix)]
 #[test]
 fn live_window_round_trip() {
     let path = std::env::temp_dir().join(format!("mtzd-mcp-test-{}.sock", std::process::id()));
     super::live::listen_at(path.clone(), || {});
-    let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let stream = crate::platform::net::UnixStream::connect(&path).unwrap();
     let write = stream.try_clone().unwrap();
     let mut server = Server { mode: Mode::Live, client: "Test".into(), file: None, backend: Some(super::Backend::Live { read: std::io::BufReader::new(stream), write }) };
     let client = std::thread::spawn(move || {
@@ -143,7 +142,6 @@ fn live_window_round_trip() {
 }
 
 /// Agents see the interface as a widget list and can act on it by name.
-#[cfg(unix)]
 #[test]
 fn ui_tree_names_widgets() {
     let ctx = egui::Context::default();
@@ -517,7 +515,6 @@ fn auto_layouts() {
 }
 
 /// What a live call did: new and changed layers (innermost), and deletions.
-#[cfg(unix)]
 #[test]
 fn touched_lists_created_changed_and_deleted() {
     use crate::document::{Document, Shape, ShapeKind};

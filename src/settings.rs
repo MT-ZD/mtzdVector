@@ -150,7 +150,6 @@ impl App {
         s.show_grid = self.ui.show_grid;
         s.snap = self.snap;
         self.plugins.store(&mut s.plugins);
-        #[cfg(unix)]
         crate::mcp::live::ENABLED.store(s.agent_control, std::sync::atomic::Ordering::Relaxed);
         s.picker = crate::color::picker_prefs(ctx);
         if (ctx.zoom_factor() - s.ui_scale).abs() > 1e-3 && enabled() {

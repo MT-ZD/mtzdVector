@@ -1,10 +1,12 @@
 //! Platform integration that egui/winit does not provide: multi-MIME
 //! clipboard (Wayland data-control) and Wayland drag & drop.
 
+// Most of this is fed by the Wayland worker.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 pub mod clipboard;
 #[cfg(target_os = "linux")]
 pub mod desktop;
-#[cfg(unix)]
 pub mod single;
 #[cfg(target_os = "linux")]
 pub mod dnd_wayland;
@@ -12,6 +14,44 @@ pub mod dnd_wayland;
 pub mod print_portal;
 #[cfg(target_os = "linux")]
 pub mod tablet_wayland;
+
+/// Unix-domain sockets (single instance, the live MCP link). Windows 10+
+/// has them too (AF_UNIX), through `uds_windows`.
+pub mod net {
+    #[cfg(unix)]
+    pub use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(windows)]
+    pub use uds_windows::{UnixListener, UnixStream};
+}
+
+/// Child processes: no console window flashing up on Windows (the app is
+/// a GUI program, so each console tool would get one).
+pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// The executable file for `bin` in `dir`: on Windows also `bin.exe`,
+/// `bin.cmd`… (PATHEXT), as npm installs `.cmd` shims.
+pub fn exe_in(dir: &std::path::Path, bin: &str) -> Option<PathBuf> {
+    let p = dir.join(bin);
+    #[cfg(windows)]
+    {
+        if std::path::Path::new(bin).extension().is_none() {
+            let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            return exts.split(';').filter(|e| !e.is_empty()).map(|e| dir.join(format!("{bin}{}", e.to_ascii_lowercase()))).find(|p| p.is_file());
+        }
+    }
+    p.is_file().then_some(p)
+}
+
+/// Desktop app id (Linux desktop entry, Wayland app id, socket names).
+pub const APP_ID: &str = "pro.mtzd.MtzdVector";
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -68,6 +108,8 @@ impl Platform {
     pub fn init(cc: &eframe::CreationContext, tablet: bool) -> Self {
         let mut p = Platform::none();
         p.clipboard = clipboard::SystemClipboard::probe();
+        #[cfg(not(target_os = "linux"))]
+        let _ = (cc, tablet);
         #[cfg(target_os = "linux")]
         {
             use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};

@@ -6,7 +6,7 @@
 //! its absolute paths as JSON and exits. `--new-window` opts out.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use super::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -20,13 +20,22 @@ fn socket_path() -> Option<PathBuf> {
 }
 
 /// `APP_ID.<suffix>` in the runtime dir shared by all instances.
+#[cfg(unix)]
 pub fn runtime_path(suffix: &str) -> Option<PathBuf> {
     let run = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
     let dir = match std::env::var("FLATPAK_ID") {
         Ok(id) => run.join("app").join(id),
         Err(_) => run,
     };
-    Some(dir.join(format!("{}.{suffix}", super::desktop::APP_ID)))
+    Some(dir.join(format!("{}.{suffix}", super::APP_ID)))
+}
+
+/// Windows has no runtime dir: the user's local app data (private to them).
+#[cfg(windows)]
+pub fn runtime_path(suffix: &str) -> Option<PathBuf> {
+    let dir = dirs::data_local_dir()?.join("mtzdVector");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{}.{suffix}", super::APP_ID)))
 }
 
 /// Outcome of trying to become the primary instance.

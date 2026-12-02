@@ -32,7 +32,13 @@ impl Launch {
 }
 
 fn quote(a: &str) -> String {
-    if a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:+@".contains(c)) { a.to_string() } else { format!("'{}'", a.replace('\'', "'\\''")) }
+    if a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:+@".contains(c)) {
+        a.to_string()
+    } else if cfg!(windows) {
+        format!("\"{}\"", a.replace('"', "\\\""))
+    } else {
+        format!("'{}'", a.replace('\'', "'\\''"))
+    }
 }
 
 /// The usual `mcpServers` snippet most agents accept.
@@ -350,8 +356,12 @@ pub fn which(bin: &str) -> Option<PathBuf> {
     let h = home();
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.extend([".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", "bin"].iter().map(|d| h.join(d)));
+    #[cfg(unix)]
     dirs.push("/usr/local/bin".into());
-    dirs.into_iter().map(|d| d.join(bin)).find(|p| p.is_file())
+    // npm's global bin on Windows.
+    #[cfg(windows)]
+    dirs.extend(dirs::config_dir().map(|d| d.join("npm")));
+    dirs.into_iter().find_map(|d| crate::platform::exe_in(&d, bin))
 }
 
 fn run(bin: &str, args: &[&str]) -> Result<(), String> {
@@ -371,6 +381,7 @@ fn run(bin: &str, args: &[&str]) -> Result<(), String> {
             cmd.env("PATH", joined);
         }
     }
+    crate::platform::quiet(&mut cmd);
     let out = cmd.args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{bin}: {e}"))?;
     if out.status.success() {
         Ok(())

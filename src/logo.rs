@@ -39,6 +39,7 @@ fn rasterize(art: &Art, h_px: u32) -> Option<(Vec<u8>, [usize; 2])> {
 }
 
 /// The logo as a `px`×`px` PNG (straight alpha), for desktop icons.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn png(px: u32) -> Option<Vec<u8>> {
     let d = icon_data_px(px)?;
     let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba)?;

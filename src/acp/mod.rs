@@ -86,7 +86,8 @@ pub fn split_command(line: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') | (None, '\\') => {
+            // Windows paths are full of backslashes: there they only escape a quote.
+            (Some('"') | None, '\\') if !cfg!(windows) || chars.clone().next() == Some('"') => {
                 if let Some(n) = chars.next() {
                     cur.push(n);
                 }

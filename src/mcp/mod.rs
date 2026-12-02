@@ -9,7 +9,6 @@
 //! Register it with an MCP client, e.g.
 //! `claude mcp add mtzd-vector -- /path/to/mtzd-vector --mcp`.
 
-#[cfg(unix)]
 pub mod live;
 pub mod anim;
 pub mod edit;
@@ -32,8 +31,7 @@ enum Mode {
 }
 
 enum Backend {
-    #[cfg(unix)]
-    Live { read: BufReader<std::os::unix::net::UnixStream>, write: std::os::unix::net::UnixStream },
+    Live { read: BufReader<crate::platform::net::UnixStream>, write: crate::platform::net::UnixStream },
     Headless(Box<crate::headless::Session>),
 }
 
@@ -48,9 +46,8 @@ struct Server {
 impl Server {
     fn connect(&mut self) -> Result<&mut Backend, String> {
         if self.backend.is_none() {
-            #[cfg(unix)]
             if self.mode != Mode::Headless
-                && let Some(s) = live::socket_path().and_then(|p| std::os::unix::net::UnixStream::connect(p).ok())
+                && let Some(s) = live::socket_path().and_then(|p| crate::platform::net::UnixStream::connect(p).ok())
             {
                 let write = s.try_clone().map_err(|e| e.to_string())?;
                 self.backend = Some(Backend::Live { read: BufReader::new(s), write });
@@ -67,10 +64,7 @@ impl Server {
                 crate::recent::ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
                 let opts = crate::headless::Options { out: PathBuf::new(), file: self.file.take(), size: [1600, 1000], frames: 0, scale: 1.0, script: None };
                 let mut s = crate::headless::Session::new(&opts)?;
-                #[cfg(unix)]
-                {
-                    s.app.mcp.inspect = true;
-                }
+                s.app.mcp.inspect = true;
                 // Let the layout settle and the view fit.
                 s.frames(12);
                 self.backend = Some(Backend::Headless(Box::new(s)));
@@ -79,7 +73,6 @@ impl Server {
         Ok(self.backend.as_mut().unwrap())
     }
 
-    #[cfg(unix)]
     fn forward(&mut self, tool: &str, args: &Value) -> Result<Value, String> {
         let Some(Backend::Live { read, write }) = &mut self.backend else { return Err("not connected".into()) };
         let mut msg = json!({"tool": tool, "args": args}).to_string();
@@ -100,7 +93,6 @@ impl Server {
             Err(e) => return tools::result(Err(e)),
         };
         match backend {
-            #[cfg(unix)]
             Backend::Live { .. } => {
                 let r = self.forward(tool, args).unwrap_or_else(|e| tools::result(Err(e)));
                 let off = r["isError"] == json!(true) && r["content"][0]["text"] == json!(live::OFF);

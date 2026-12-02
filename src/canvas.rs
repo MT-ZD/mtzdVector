@@ -2252,7 +2252,6 @@ impl App {
         let thin = Stroke::new(1.0, sel_col);
 
         // What an agent just did: its layers glow and fade.
-        #[cfg(unix)]
         {
             let now = self.now;
             self.mcp.flashes.retain(|f| now - f.1 < crate::mcp::live::FLASH_SECS);

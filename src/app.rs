@@ -310,6 +310,7 @@ pub struct App {
     /// Pressure from a tablet-v2 pen (see `raw_input_hook`), its last
     /// position, and whether a tablet pen has been used this session.
     pub tablet_pressure: Option<f32>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub tablet_pos: egui::Pos2,
     pub tablet_seen: bool,
     /// Input time of the current frame (s).
@@ -393,7 +394,6 @@ pub struct App {
     /// Command requested from inside a panel closure, run after the UI pass.
     pub pending_cmd: Option<crate::commands::Cmd>,
     /// Agent (MCP) input and screenshots in flight.
-    #[cfg(unix)]
     pub mcp: crate::mcp::live::State,
     /// Select this shape after the frame (panels can't change the selection mid-frame).
     pub pending_select: Option<u64>,
@@ -537,7 +537,6 @@ impl App {
             settings_last_save: 0.0,
             acp: None,
             pending_cmd: None,
-            #[cfg(unix)]
             mcp: Default::default(),
             pending_select: None,
             icons: crate::icons::IconLibrary::new(ctx.clone()),

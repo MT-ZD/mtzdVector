@@ -163,10 +163,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     st.open = open;
     app.acp = chat;
     app.ui.agent_chat = st;
-    #[cfg(unix)]
-    {
-        app.mcp.chip_hover = None;
-    }
+    app.mcp.chip_hover = None;
     for a in actions {
         apply(app, ctx, a);
     }
@@ -175,13 +172,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 /// Pair the chat's mtzd-vector tool calls with the calls the app served
 /// (oldest unclaimed one of the same tool), to show what each touched.
 fn link_activity(app: &mut App) {
-    #[cfg(unix)]
-    {
-        let Some(chat) = &app.acp else { return };
-        let st = &mut app.ui.agent_chat;
-        let floor = *st.seq_floor.get_or_insert_with(|| app.mcp.activity.front().map_or(0, |a| a.seq + 1));
-        agent_link::link(&chat.client.entries, &app.mcp.activity, floor, &mut st.claimed, &mut st.claimed_seqs);
-    }
+    let Some(chat) = &app.acp else { return };
+    let st = &mut app.ui.agent_chat;
+    let floor = *st.seq_floor.get_or_insert_with(|| app.mcp.activity.front().map_or(0, |a| a.seq + 1));
+    agent_link::link(&chat.client.entries, &app.mcp.activity, floor, &mut st.claimed, &mut st.claimed_seqs);
 }
 
 /// Mention layers in the message being written and show the window.
@@ -264,11 +258,8 @@ fn apply(app: &mut App, ctx: &egui::Context, a: Action) {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             }
         }
-        Action::HoverLayer(_id) => {
-            #[cfg(unix)]
-            {
-                app.mcp.chip_hover = Some(_id);
-            }
+        Action::HoverLayer(id) => {
+            app.mcp.chip_hover = Some(id);
             ctx.request_repaint();
         }
         Action::UndoTurn => {

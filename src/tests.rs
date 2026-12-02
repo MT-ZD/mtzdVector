@@ -2993,6 +2993,7 @@ mod app_tests {
 
 /// Real system clipboard round trip (Wayland data-control). Overwrites the
 /// clipboard, so it only runs on demand: `cargo test system_clipboard -- --ignored`.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore]
 fn system_clipboard_offers_svg() {
@@ -4430,7 +4431,6 @@ fn fuzz_repro() {
     eprintln!("{:?}", r.err());
 }
 
-#[cfg(unix)]
 #[test]
 fn single_instance_forwards_files() {
     use crate::platform::single::{Role, claim_at, take_requests};

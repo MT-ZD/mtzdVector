@@ -169,7 +169,6 @@ impl UiState {
 impl eframe::App for App {
     /// Tablet pens (read through tablet-v2) drive the pointer like a mouse.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        #[cfg(unix)]
         self.mcp_raw_input(ctx, raw);
         let Some(rx) = &self.platform.pen_rx else { return };
         let events: Vec<crate::platform::PenEvent> = rx.try_iter().collect();
@@ -215,7 +214,7 @@ impl App {
         }
         // (Not in tests: UI tests run in parallel with the one that checks
         // this queue and would take its requests.)
-        #[cfg(all(unix, not(test)))]
+        #[cfg(not(test))]
         for files in crate::platform::single::take_requests() {
             // Another launch handed its files over: open them, raise the window.
             for f in files {
@@ -286,7 +285,6 @@ impl App {
         }
         // Canvas edits: instances follow on the next frame (tick asks for it).
         self.components_tick();
-        #[cfg(unix)]
         self.mcp_tick(&ctx);
         self.cache.prune(&self.doc);
     }

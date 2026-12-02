@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const APP_ID: &str = "pro.mtzd.MtzdVector";
+pub use super::APP_ID;
 const SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
 const DESKTOP: &str = include_str!("../../packaging/pro.mtzd.MtzdVector.desktop");

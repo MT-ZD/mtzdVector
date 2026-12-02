@@ -57,12 +57,9 @@ impl AgentsUi {
     }
 }
 
-/// Connected agents and recent calls (empty outside Unix).
+/// Connected agents.
 fn connected() -> Vec<String> {
-    #[cfg(unix)]
-    return crate::mcp::live::clients();
-    #[cfg(not(unix))]
-    Vec::new()
+    crate::mcp::live::clients()
 }
 
 fn section(ui: &mut Ui, title: &str) {
@@ -267,7 +264,6 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             copy(ui, app, "claude mcp add", "Copy the Claude Code command line", install::claude_command());
         });
 
-        #[cfg(unix)]
         if !app.mcp.activity.is_empty() {
             section(ui, "Recent activity");
             egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {

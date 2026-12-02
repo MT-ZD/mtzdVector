@@ -303,8 +303,11 @@ impl crate::app::App {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(format!("mtzd-print-{}", std::process::id()));
         let path = dir.join(format!("{}.pdf", title.replace(['/', '\\'], "-")));
         let write = std::fs::create_dir_all(&dir).and_then(|_| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
             std::fs::write(&path, &pdf)
         });
         if let Err(e) = write {
@@ -352,6 +355,7 @@ impl crate::app::App {
 
 /// How a print request ended.
 pub enum PrintResult {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Printed,
     Cancelled,
     /// No print portal: the PDF was opened in the default viewer.
@@ -359,6 +363,15 @@ pub enum PrintResult {
 }
 
 fn open_in_viewer(path: &Path) -> Result<(), String> {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(opener).arg(path).spawn().map(|_| ()).map_err(|e| format!("no print dialog or PDF viewer: {e}"))
+    #[cfg(windows)]
+    let mut cmd = {
+        // `start` opens the file with its associated app ("" is the window title).
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        crate::platform::quiet(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    cmd.arg(path).spawn().map(|_| ()).map_err(|e| format!("no print dialog or PDF viewer: {e}"))
 }
