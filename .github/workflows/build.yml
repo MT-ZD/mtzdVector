@@ -1,13 +1,17 @@
-# Linux packages (tarball, AppImage, Flatpak) and a Windows zip, added to the GitHub Release
-# when a tag like v0.1.0 appears (the release is created if there is none).
-# Running it by hand leaves them as
-# workflow artifacts instead.
+# Linux packages (tarball, AppImage, Flatpak) and a Windows zip for every
+# push to main, kept as workflow artifacts. Publishing them is a separate,
+# manual step: the Release workflow (release.yml).
 name: Build
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
+
+# A newer push supersedes a build still running.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,15 +36,13 @@ jobs:
       - name: Smoke test
         run: target/release/mtzd-vector --write-icons "$RUNNER_TEMP/icons"
       - name: Package
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          label="${GITHUB_REF_NAME//\//-}"
-          [ "$GITHUB_REF_TYPE" = tag ] || label="${GITHUB_SHA::7}"
-          name="mtzd-vector-$label-linux-${{ matrix.arch }}"
+          # Named after the commit; the Release workflow renames them to the version.
+          label="${GITHUB_SHA::7}"
+          name="mtzd-vector-linux-${{ matrix.arch }}"
           mkdir -p "dist/$name"
           cp target/release/mtzd-vector LICENSE README.md "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          tar -C dist -czf "dist/mtzd-vector-$label-linux-${{ matrix.arch }}.tar.gz" "$name"
           rm -r "dist/$name"
           packaging/appimage/build.sh target/release/mtzd-vector "dist/mtzd-vector-$label-${{ matrix.arch }}.AppImage"
       - uses: actions/upload-artifact@v4
@@ -70,8 +72,7 @@ jobs:
         run: packaging/flatpak/build.sh --bundle-only
       - name: Package
         run: |
-          label="${GITHUB_REF_NAME//\//-}"
-          [ "$GITHUB_REF_TYPE" = tag ] || label="${GITHUB_SHA::7}"
+          label="${GITHUB_SHA::7}"
           mkdir dist
           mv mtzd-vector.flatpak "dist/mtzd-vector-$label-${{ matrix.arch }}.flatpak"
       - uses: actions/upload-artifact@v4
@@ -99,37 +100,13 @@ jobs:
           test -s "$RUNNER_TEMP/logo.png"
       - name: Package
         run: |
-          label="${GITHUB_REF_NAME//\//-}"
-          [ "$GITHUB_REF_TYPE" = tag ] || label="${GITHUB_SHA::7}"
-          name="mtzd-vector-$label-windows-x86_64"
+          label="${GITHUB_SHA::7}"
+          name="mtzd-vector-windows-x86_64"
           mkdir -p "dist/$name"
           cp target/release/mtzd-vector.exe LICENSE README.md "dist/$name/"
-          cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null && rm -r "$name"
+          cd dist && 7z a -tzip "mtzd-vector-$label-windows-x86_64.zip" "$name" >/dev/null && rm -r "$name"
       - uses: actions/upload-artifact@v4
         with:
           name: binaries-windows-x86_64
           path: dist/*
           if-no-files-found: error
-
-  release:
-    name: Publish release
-    if: github.ref_type == 'tag'
-    needs: [build, flatpak, windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Add the packages to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # A release made on GitHub creates the tag first, so it may exist already.
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          fi

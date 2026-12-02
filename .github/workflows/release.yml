@@ -1,0 +1,85 @@
+# Publishes the newest successful Build of main as a GitHub Release, without
+# rebuilding: Actions › Release › Run workflow. The version is the latest
+# release bumped by the chosen part (or the one typed in); the tag is
+# created on the commit that was built.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Or an exact version (e.g. 1.0.0), overriding the bump
+        required: false
+
+concurrency:
+  group: release
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    name: Publish release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Find the build
+        run: |
+          read -r run sha < <(gh run list --repo "$REPO" --workflow build.yml --branch main --status success --limit 1 \
+            --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"') || true
+          [ -n "$run" ] || { echo "::error::No successful Build of main to publish"; exit 1; }
+          echo "RUN=$run" >> "$GITHUB_ENV"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          echo "Publishing build $run (commit ${sha::7})"
+          if tag=$(gh api "repos/$REPO/tags" --paginate --jq ".[] | select(.commit.sha == \"$sha\") | .name" | grep '^v' | head -1) && [ -n "$tag" ]; then
+            echo "::error::Commit ${sha::7} is already released as $tag"
+            exit 1
+          fi
+
+      - name: Pick the version
+        env:
+          BUMP: ${{ inputs.bump }}
+          WANT: ${{ inputs.version }}
+        run: |
+          if [ -n "$WANT" ]; then
+            version="${WANT#v}"
+          else
+            last=$(gh release list --repo "$REPO" --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' \
+              | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)
+            IFS=. read -r major minor patch <<< "${last:-v0.0.0}"
+            major="${major#v}"
+            case "$BUMP" in
+              major) version="$((major + 1)).0.0" ;;
+              minor) version="$major.$((minor + 1)).0" ;;
+              *) version="$major.$minor.$((patch + 1))" ;;
+            esac
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Bad version: $version"; exit 1; }
+          if gh release view "v$version" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::v$version is already released"
+            exit 1
+          fi
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "Version: v$version"
+
+      - name: Download the packages
+        run: |
+          gh run download "$RUN" --repo "$REPO" --dir artifacts
+          mkdir dist
+          short="${SHA::7}"
+          find artifacts -type f | while read -r f; do
+            name=$(basename "$f")
+            mv "$f" "dist/${name//$short/$TAG}"
+          done
+          ls -l dist
+
+      - name: Create the release
+        run: gh release create "$TAG" dist/* --repo "$REPO" --target "$SHA" --title "$TAG" --generate-notes

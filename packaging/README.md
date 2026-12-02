@@ -43,6 +43,16 @@ The AppImage contains the app only, so build it on an old distro: it needs
 that distro's glibc or newer. On start it registers the `.AppImage` file
 itself as the launcher and thumbnailer.
 
+## CI and releases
+
+Every push to `main` runs **Build** (`.github/workflows/build.yml`): the
+Linux tarballs and AppImages, the Flatpaks and the Windows zip, kept as
+workflow artifacts named after the commit. Publishing is manual: Actions ›
+**Release** › Run workflow takes the newest successful Build of `main`,
+picks the next version (patch, minor or major bump of the latest release,
+or an exact version), renames the files to it, and creates the tag and the
+GitHub Release with generated notes. Nothing is rebuilt.
+
 ## Windows
 
 CI builds `mtzd-vector.exe` with MSVC (`windows` job in
