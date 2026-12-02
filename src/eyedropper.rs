@@ -64,6 +64,20 @@ impl App {
         }
         let c = self.cache.update(&s, &mut self.fonts);
         let path = c.doc_path.clone();
+        let rings = c.rings.clone();
+        let ring_color = |rp: &kurbo::BezPath, paint: &Paint| match paint {
+            Paint::Gradient(g) => {
+                let gs = crate::render::GradSampler::new(&s, crate::render::ring_bounds(&s, rp), g, 1.0);
+                Some((g.color_at(g.t_at(gs.unit(p))), opacity))
+            }
+            other => other.representative().map(|c| (c, opacity)),
+        };
+        // Inside / centred outlines on top (the last painted first).
+        for (rp, paint) in rings.over().iter().rev() {
+            if rp.winding(p) % 2 != 0 {
+                return ring_color(rp, paint);
+            }
+        }
         let w = path.winding(p);
         let in_fill = match (&s.kind, s.fill_rule) {
             (ShapeKind::Text(_), _) | (_, crate::document::FillRule::NonZero) => w != 0,
@@ -97,16 +111,9 @@ impl App {
             }
         }
         // Outline rings around the shape.
-        let rings = self.cache.get(id).map(|c| c.rings.clone()).unwrap_or_default();
-        for (rp, paint) in rings.iter() {
+        for (rp, paint) in rings.under() {
             if rp.winding(p) % 2 != 0 {
-                return match paint {
-                    Paint::Gradient(g) => {
-                        let gs = crate::render::GradSampler::new(&s, crate::render::ring_bounds(&s, rp), g, 1.0);
-                        Some((g.color_at(g.t_at(gs.unit(p))), opacity))
-                    }
-                    other => other.representative().map(|c| (c, opacity)),
-                };
+                return ring_color(rp, paint);
             }
         }
         None
@@ -167,6 +174,13 @@ impl App {
     pub fn eyedropper_click(&mut self, p: Point, shift: bool) {
         let Some(c) = self.sample_color(p) else { return };
         self.settings.last_picked = Some(c);
+        if let Some(id) = self.ui.pick_into.take() {
+            // For the panel picker that asked (a gradient stop, an effect…).
+            self.ui.picked = Some((id, c));
+            let back = self.prev_tool.filter(|t| *t != Tool::Eyedropper).unwrap_or(Tool::Select);
+            self.set_tool(back);
+            return;
+        }
         let to_stroke = shift || self.ui.paint_open.as_deref() == Some("stroke");
         self.apply_picked(c, to_stroke);
         let back = self.prev_tool.filter(|t| *t != Tool::Eyedropper).unwrap_or(Tool::Select);

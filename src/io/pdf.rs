@@ -230,7 +230,7 @@ const EFFECT_MAX_PX: f64 = 4096.0;
 
 /// Shapes whose blur or noise can't be expressed in PDF are embedded as images.
 pub fn needs_raster(s: &Shape) -> bool {
-    s.mask.is_some() || s.blur > 0.0 || s.noise > 0.0 || s.inner_shadow.is_some() || matches!(&s.fill, Some(Paint::Gradient(g)) if !uniform_alpha(g)) || s.outlines.iter().any(|o| o.gradient.as_ref().is_some_and(|g| !uniform_alpha(g)))
+    s.mask.is_some() || s.blur > 0.0 || s.noise > 0.0 || s.inner_shadow.is_some() || matches!(&s.fill, Some(Paint::Gradient(g)) if !uniform_alpha(g)) || s.ring_gradients().any(|g| !uniform_alpha(g))
 }
 
 /// All stops share one alpha (PDF shadings carry no alpha of their own).
@@ -475,6 +475,7 @@ pub fn export_pdf(pages: &[Document], fonts: &mut FontManager, opts: &PdfOptions
         });
         ring_shading.push(
             item.rings
+                .list
                 .iter()
                 .map(|(_, p)| match p {
                     Paint::Gradient(g) if !full => Some(shade(g, &mut shadings)),
@@ -564,7 +565,12 @@ pub fn export_pdf(pages: &[Document], fonts: &mut FontManager, opts: &PdfOptions
             }
             c.end_path();
         }
-        for (k, (rp, paint)) in item.rings.iter().enumerate() {
+        // Rings under the shape now, inside / centred ones after the stroke.
+        let n_under = item.rings.list.len() - item.rings.over;
+        macro_rules! draw_rings {
+            ($range:expr) => {
+        for k in $range {
+            let (rp, paint) = &item.rings.list[k];
             c.save_state();
             match (paint, ring_shading[idx].get(k).cloned().flatten()) {
                 (Paint::Gradient(g), Some(name)) => {
@@ -592,6 +598,9 @@ pub fn export_pdf(pages: &[Document], fonts: &mut FontManager, opts: &PdfOptions
             }
             c.restore_state();
         }
+            };
+        }
+        draw_rings!(0..n_under);
         if let Some(n) = gs_for(fill_alpha, stroke_alpha, &mut gstates, &mut alloc) {
             c.set_parameters(Name(n.as_bytes()));
         }
@@ -695,6 +704,7 @@ pub fn export_pdf(pages: &[Document], fonts: &mut FontManager, opts: &PdfOptions
                 }
             }
         }
+        draw_rings!(n_under..item.rings.list.len());
         c.restore_state();
     }
     if po.crop_marks {

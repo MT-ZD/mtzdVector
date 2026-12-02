@@ -66,6 +66,18 @@ pub struct UiState {
     pub gradient_edit: Option<u64>,
     /// Selected gradient stop (stop bar and on-canvas handles).
     pub gradient_stop: usize,
+    /// Whose gradient the handles edit: an outline step / the extrusion,
+    /// or (None) the fill.
+    pub gradient_ring: Option<crate::document::GeoStep>,
+    /// Colour copied from a colour well (right-click → Copy).
+    pub paint_clip: Option<crate::document::Paint>,
+    /// Copy / paste chosen on a well's right-click menu, by row key; the
+    /// row's owner applies it ([`crate::ui::studio::design::well_clipboard`]).
+    pub well_action: Option<(String, crate::ui::studio::design::WellAction)>,
+    /// Colour picker waiting for the eyedropper (gradient stops, effects…).
+    pub pick_into: Option<egui::Id>,
+    /// Colour the eyedropper picked for that picker, applied by it next frame.
+    pub picked: Option<(egui::Id, crate::document::Rgba)>,
     /// Tool group whose flyout is docked beside the Tools column.
     pub tool_flyout: Option<tools_panel::Group>,
     /// Where the floating flyout was dragged to (None: beside its button).
@@ -110,6 +122,11 @@ impl Default for UiState {
             lock_aspect: false,
             gradient_edit: None,
             gradient_stop: 0,
+            gradient_ring: None,
+            paint_clip: None,
+            well_action: None,
+            pick_into: None,
+            picked: None,
             tool_flyout: None,
             flyout_pos: None,
             flyout_anchor: Vec::new(),
@@ -192,7 +209,9 @@ impl App {
         if self.fonts.downloads_in_flight > 0 || self.fonts.google_state == crate::fonts::LoadState::Loading {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
-        #[cfg(unix)]
+        // (Not in tests: UI tests run in parallel with the one that checks
+        // this queue and would take its requests.)
+        #[cfg(all(unix, not(test)))]
         for files in crate::platform::single::take_requests() {
             // Another launch handed its files over: open them, raise the window.
             for f in files {

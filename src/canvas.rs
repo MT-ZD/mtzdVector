@@ -376,7 +376,7 @@ impl App {
     /// Whether `p` touches the shape's painted area (groups: any child).
     pub fn shape_hit(&mut self, s: &Shape, p: Point, tol: f64) -> bool {
         if let ShapeKind::Group { children } = &s.kind {
-            if !s.outlines.is_empty() && self.cache.update(s, &mut self.fonts).ring_contains(p) {
+            if s.has_rings() && self.cache.update(s, &mut self.fonts).ring_contains(p) {
                 return true;
             }
             return children.iter().any(|c| c.visible && self.shape_hit(c, p, tol));
@@ -1564,6 +1564,21 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Sharp nodes that keep (or get) handles, each moving on its own. New
+    /// handles point along their segments, so the shape doesn't change.
+    pub fn set_nodes_cusp(&mut self) {
+        if self.node_sel.is_empty() {
+            return;
+        }
+        self.checkpoint("");
+        for (id, si, ni) in self.node_sel.clone() {
+            let Some(s) = self.doc.get_mut(id) else { continue };
+            let ShapeKind::Path(pd) = &mut s.kind else { continue };
+            let Some(sp) = pd.subpaths.get_mut(si) else { continue };
+            make_cusp(sp, ni);
         }
     }
 
@@ -2858,6 +2873,30 @@ fn current_corner_radius(s: &Shape) -> f64 {
 }
 
 /// Convert a sharp node into a smooth one with handles along the neighbor direction.
+fn make_cusp(sp: &mut SubPath, ni: usize) {
+    let n = sp.nodes.len();
+    if ni >= n {
+        return;
+    }
+    let p = sp.nodes[ni].p;
+    // Neighbours (none past the ends of an open path).
+    let prev = if ni > 0 { Some(ni - 1) } else { sp.closed.then_some(n - 1) }.filter(|&j| j != ni);
+    let next = if ni + 1 < n { Some(ni + 1) } else { sp.closed.then_some(0) }.filter(|&j| j != ni);
+    // A third of the way to the neighbour's end of the segment (its own
+    // handle, if any, else the neighbour itself).
+    let hin = prev.map(|j| sp.nodes[j].hout.unwrap_or(sp.nodes[j].p));
+    let hout = next.map(|j| sp.nodes[j].hin.unwrap_or(sp.nodes[j].p));
+    let node = &mut sp.nodes[ni];
+    if node.hin.is_none() {
+        node.hin = hin.map(|q| p + (q - p) / 3.0);
+    }
+    if node.hout.is_none() {
+        node.hout = hout.map(|q| p + (q - p) / 3.0);
+    }
+    node.smooth = false;
+    node.corner = 0.0;
+}
+
 fn make_smooth(sp: &mut SubPath, ni: usize) {
     let n = sp.nodes.len();
     if n < 2 {

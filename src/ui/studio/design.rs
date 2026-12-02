@@ -774,7 +774,7 @@ fn tool_section(app: &mut App, ui: &mut Ui) {
             widgets::section_icon(ui, "tool_node", icon::NAVIGATION_ARROW, "Nodes", |_| {}, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                    for c in [Cmd::NodesSmooth, Cmd::NodesSharp, Cmd::BreakAtNode, Cmd::JoinNodes, Cmd::ToggleClosed, Cmd::DeleteNodes] {
+                    for c in [Cmd::NodesSmooth, Cmd::NodesSharp, Cmd::NodesCusp, Cmd::BreakAtNode, Cmd::JoinNodes, Cmd::ToggleClosed, Cmd::DeleteNodes] {
                         cmd_button(ui, app, c);
                     }
                     ui.add_space(4.0);
@@ -885,6 +885,8 @@ pub fn header_actions(ui: &mut Ui, has: bool, add: &mut bool, remove: &mut bool,
 pub fn paint_row(app: &mut App, ui: &mut Ui, key: &str, paint: WellPaint, label: &str, trailing: impl FnOnce(&mut Ui)) -> bool {
     let mut open = app.ui.paint_open.as_deref() == Some(key);
     let mut toggle = false;
+    let clip = app.ui.paint_clip.clone();
+    let mut action = None;
     // Keyframed colours get the tinted background (see `keyable`).
     let tint = ui.visuals().extreme_bg_color;
     let bg = ui.painter().add(egui::Shape::Noop);
@@ -903,12 +905,18 @@ pub fn paint_row(app: &mut App, ui: &mut Ui, key: &str, paint: WellPaint, label:
                 let text = if label.starts_with('#') { text.monospace() } else { text };
                 let l = ui.add(egui::Label::new(text).truncate().selectable(false).sense(Sense::click()));
                 toggle = r.clicked() || l.clicked();
-                widgets::tip(r, if open { "Close colour editor" } else { "Edit colour" }, None);
+                for resp in [&r, &l] {
+                    resp.context_menu(|ui| action = well_menu(ui, clip.as_ref()));
+                }
+                widgets::tip(r, if open { "Close colour editor · right-click to copy or paste" } else { "Edit colour · right-click to copy or paste" }, None);
             });
         });
     });
     if tint != theme::BG_INPUT {
         ui.painter().set(bg, egui::Shape::rect_filled(row.response.rect.expand2(vec2(4.0, 1.0)), theme::radius(), tint));
+    }
+    if let Some(a) = action {
+        app.ui.well_action = Some((key.to_string(), a));
     }
     if toggle {
         open = !open;
@@ -921,6 +929,101 @@ pub fn paint_row(app: &mut App, ui: &mut Ui, key: &str, paint: WellPaint, label:
         }
     }
     open
+}
+
+/// Copy / paste on a colour well's right-click menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WellAction {
+    Copy,
+    Paste,
+}
+
+/// What a colour well edits, for copy / paste.
+pub enum PaintRef<'a> {
+    /// A plain colour (strokes, shadows, backgrounds…): a gradient pastes
+    /// as its average colour.
+    Color(&'a mut crate::document::Rgba),
+    /// A whole paint (fills): solid, gradient or image.
+    Paint(&'a mut crate::document::Paint),
+    /// A colour that can be a gradient (outline steps, extrusion).
+    Ring(&'a mut crate::document::Rgba, &'a mut Option<crate::document::Gradient>),
+}
+
+/// Short name of a copied paint for the menu.
+fn clip_label(p: &crate::document::Paint) -> String {
+    use crate::document::Paint;
+    match p {
+        Paint::Solid(c) => c.with_alpha(1.0).to_hex(),
+        Paint::Gradient(_) => "gradient".into(),
+        Paint::Image(_) => "image fill".into(),
+    }
+}
+
+/// The right-click menu of a colour well.
+pub fn well_menu(ui: &mut Ui, clip: Option<&crate::document::Paint>) -> Option<WellAction> {
+    let mut out = None;
+    if ui.button(format!("{}  Copy colour", icon::COPY)).clicked() {
+        out = Some(WellAction::Copy);
+        ui.close();
+    }
+    let paste = match clip {
+        Some(p) => format!("{}  Paste {}", icon::CLIPBOARD_TEXT, clip_label(p)),
+        None => format!("{}  Paste colour", icon::CLIPBOARD_TEXT),
+    };
+    if ui.add_enabled(clip.is_some(), egui::Button::new(paste)).clicked() {
+        out = Some(WellAction::Paste);
+        ui.close();
+    }
+    out
+}
+
+/// Apply a copy / paste chosen on the right-click menu of the well with
+/// `key` (see [`paint_row`]). True when the paint changed (a paste).
+pub fn well_clipboard(app: &mut App, ui: &Ui, key: &str, target: PaintRef) -> bool {
+    use crate::document::Paint;
+    let Some((k, action)) = app.ui.well_action.clone() else { return false };
+    if k != key {
+        return false;
+    }
+    app.ui.well_action = None;
+    match action {
+        WellAction::Copy => {
+            let p = match target {
+                PaintRef::Color(c) => Paint::Solid(*c),
+                PaintRef::Paint(p) => p.clone(),
+                PaintRef::Ring(c, g) => g.clone().map(Paint::Gradient).unwrap_or(Paint::Solid(*c)),
+            };
+            // The hex goes to the system clipboard too (gradients: average colour).
+            if let Some(c) = p.representative() {
+                ui.ctx().copy_text(c.to_hex());
+            }
+            app.notify(format!("Copied {}", clip_label(&p)));
+            app.ui.paint_clip = Some(p);
+            false
+        }
+        WellAction::Paste => {
+            let Some(p) = app.ui.paint_clip.clone() else { return false };
+            match target {
+                PaintRef::Color(c) => match p.representative() {
+                    Some(v) => *c = v,
+                    None => return false,
+                },
+                PaintRef::Paint(t) => *t = p,
+                PaintRef::Ring(c, g) => match p {
+                    Paint::Gradient(gr) => {
+                        *c = gr.stops.first().map(|s| s.color).unwrap_or(*c);
+                        *g = Some(gr);
+                    }
+                    other => {
+                        let Some(v) = other.representative() else { return false };
+                        *c = v;
+                        *g = None;
+                    }
+                },
+            }
+            true
+        }
+    }
 }
 
 /// Inset panel for an inline editor under its row.
@@ -937,7 +1040,23 @@ pub fn editor_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 /// Colour picker with the document's colour keys and its colours below it.
 /// Returns true when the colour changed.
 pub fn picker(app: &mut App, ui: &mut Ui, color: &mut crate::document::Rgba, id: egui::Id) -> bool {
-    picker_linked(app, ui, color, None, id, None)
+    // The eyedropper picks into this picker (not the selection's fill).
+    let picked = match app.ui.picked {
+        Some((pid, c)) if pid == id => {
+            app.ui.picked = None;
+            *color = c;
+            true
+        }
+        _ => false,
+    };
+    let mut pick = false;
+    let changed = picker_linked(app, ui, color, None, id, Some(("Pick this colour from the canvas", &mut pick)));
+    if pick {
+        app.set_tool(crate::app::Tool::Eyedropper);
+        app.ui.pick_into = Some(id);
+        app.notify("Click the canvas to pick the colour · Esc cancels");
+    }
+    changed || picked
 }
 
 /// Picker for a colour that can be linked to a colour key (fills and
@@ -979,11 +1098,15 @@ pub fn picker_linked(app: &mut App, ui: &mut Ui, color: &mut crate::document::Rg
     let used = document_colors(app);
     if !used.is_empty() {
         ui.label(RichText::new("In this document").size(theme::FONT_SM).color(TEXT_FAINT));
-        if let Some((i, _)) = chips(ui, &used, false) {
+        let mut copied = None;
+        if let Some((i, _)) = chips(ui, &used, false, &mut copied) {
             *color = used[i];
             if let Some(l) = link.as_deref_mut() {
                 *l = None;
             }
+        }
+        if let Some(c) = copied {
+            copy_color(app, ui, c);
         }
     }
     *color != before
@@ -1039,6 +1162,7 @@ fn key_picker(app: &mut App, ui: &mut Ui, color: crate::document::Rgba, linked: 
     if shown.is_empty() {
         ui.label(RichText::new("No matching keys").size(theme::FONT_SM).color(TEXT_FAINT));
     }
+    let mut copied_key = None;
     let size = 18.0;
     let gap = 4.0;
     let per_row = ((ui.available_width() + gap) / (size + gap)).floor().max(1.0) as usize;
@@ -1051,11 +1175,21 @@ fn key_picker(app: &mut App, ui: &mut Ui, color: crate::document::Rgba, linked: 
                 if on {
                     ui.painter().rect_stroke(resp.rect.expand(1.5), CornerRadius::same(4), Stroke::new(1.5, ACCENT), StrokeKind::Outside);
                 }
-                if resp.on_hover_text(format!("{}  ·  {}", k.name, k.color.to_hex())).clicked() {
+                let resp = resp.on_hover_text(format!("{}  ·  {}", k.name, k.color.to_hex()));
+                if resp.clicked() {
                     out = Some(KeyPick::Use(k.id));
                 }
+                resp.context_menu(|ui| {
+                    if ui.button(format!("{}  Copy colour", icon::COPY)).clicked() {
+                        copied_key = Some(k.color);
+                        ui.close();
+                    }
+                });
             }
         });
+    }
+    if let Some(c) = copied_key {
+        copy_color(app, ui, c);
     }
     out
 }
@@ -1087,7 +1221,16 @@ pub fn document_colors(app: &App) -> Vec<crate::document::Rgba> {
 }
 
 /// Small colour chips in a wrapping grid: (index, delete requested).
-fn chips(ui: &mut Ui, colors: &[crate::document::Rgba], deletable: bool) -> Option<(usize, bool)> {
+/// Put a colour on the colour-well clipboard (and its hex on the system one).
+pub fn copy_color(app: &mut App, ui: &Ui, c: crate::document::Rgba) {
+    ui.ctx().copy_text(c.to_hex());
+    app.notify(format!("Copied {}", c.with_alpha(1.0).to_hex()));
+    app.ui.paint_clip = Some(crate::document::Paint::Solid(c));
+}
+
+/// Colour chips; right-click copies one (into `copied`), or deletes it when
+/// `deletable`.
+fn chips(ui: &mut Ui, colors: &[crate::document::Rgba], deletable: bool, copied: &mut Option<crate::document::Rgba>) -> Option<(usize, bool)> {
     let size = 16.0;
     let gap = 4.0;
     let per_row = ((ui.available_width() + gap) / (size + gap)).floor().max(1.0) as usize;
@@ -1098,12 +1241,19 @@ fn chips(ui: &mut Ui, colors: &[crate::document::Rgba], deletable: bool) -> Opti
             for (j, c) in row.iter().enumerate() {
                 let i = r * per_row + j;
                 let resp = crate::color::swatch(ui, *c, egui::Vec2::splat(size), false);
-                let resp = resp.on_hover_text(if deletable { format!("{}  · right-click to delete", c.to_hex()) } else { c.to_hex() });
+                let resp = resp.on_hover_text(if deletable { format!("{}  · right-click to delete", c.to_hex()) } else { format!("{}  · right-click to copy", c.to_hex()) });
                 if resp.clicked() {
                     out = Some((i, false));
                 }
                 if deletable && resp.secondary_clicked() {
                     out = Some((i, true));
+                } else if !deletable {
+                    resp.context_menu(|ui| {
+                        if ui.button(format!("{}  Copy colour", icon::COPY)).clicked() {
+                            *copied = Some(*c);
+                            ui.close();
+                        }
+                    });
                 }
             }
         });

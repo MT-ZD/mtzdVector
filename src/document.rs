@@ -1725,6 +1725,9 @@ pub struct Shape {
     /// Outline rings drawn outside the shape, innermost first.
     #[serde(default)]
     pub outlines: Vec<OutlineStep>,
+    /// 3D extrusion under the shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extrude: Option<Extrude>,
     /// Clip mask: only the part inside this shape is visible.
     #[serde(default)]
     pub clip: Option<Box<Shape>>,
@@ -1942,11 +1945,96 @@ impl Override {
     }
 }
 
+/// 3D extrusion: what the shape (with the outline steps before it) sweeps
+/// along (dx, dy), drawn under it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Extrude {
+    pub color: Rgba,
+    pub dx: f64,
+    pub dy: f64,
+    /// Gradient paint (in the extrusion's own bounding-box units); `color`
+    /// is used when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Gradient>,
+    /// How many outline steps come before it (the rest wrap the shape with
+    /// its extrusion). Clamped to the number of steps.
+    #[serde(default = "after_all", skip_serializing_if = "is_after_all")]
+    pub after: usize,
+}
+
+fn after_all() -> usize {
+    usize::MAX
+}
+
+fn is_after_all(n: &usize) -> bool {
+    *n == usize::MAX
+}
+
+/// One step of a shape's outline / extrusion stack, in the order applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GeoStep {
+    Outline(usize),
+    Extrude,
+}
+
+impl Extrude {
+    /// Straight down, in a darker shade of `base`.
+    pub fn new(base: Option<Rgba>) -> Self {
+        let color = match base {
+            Some(c) => Rgba { r: c.r * 0.6, g: c.g * 0.6, b: c.b * 0.6, a: 1.0 },
+            None => Rgba::from_hex("#7A7A7A").unwrap(),
+        };
+        Extrude { color, dx: 0.0, dy: 12.0, gradient: None, after: usize::MAX }
+    }
+
+    pub fn paint(&self) -> Paint {
+        match &self.gradient {
+            Some(g) => Paint::Gradient(g.clone()),
+            None => Paint::Solid(self.color),
+        }
+    }
+
+    pub fn len(&self) -> f64 {
+        self.dx.hypot(self.dy)
+    }
+}
+
+/// Where an outline step's ring sits on the edge of what it wraps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutlineAlign {
+    /// Around it, under it.
+    #[default]
+    Outside,
+    /// Straddling the edge, over it.
+    Center,
+    /// Along the edge inside it, over it.
+    Inside,
+}
+
+impl OutlineAlign {
+    pub fn is_outside(&self) -> bool {
+        *self == OutlineAlign::Outside
+    }
+}
+
+fn round_join() -> LineJoin {
+    LineJoin::Round
+}
+
+fn is_round_join(j: &LineJoin) -> bool {
+    *j == LineJoin::Round
+}
+
 /// One ring of a multi-step outline effect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutlineStep {
     pub color: Rgba,
     pub width: f64,
+    #[serde(default, skip_serializing_if = "OutlineAlign::is_outside")]
+    pub align: OutlineAlign,
+    /// Corner shape where the ring turns (miter limit 4, as for strokes).
+    #[serde(default = "round_join", skip_serializing_if = "is_round_join")]
+    pub join: LineJoin,
     /// Gradient paint (in the ring's own bounding-box units); `color` is
     /// used when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1955,7 +2043,7 @@ pub struct OutlineStep {
 
 impl OutlineStep {
     pub fn new(color: Rgba, width: f64) -> Self {
-        OutlineStep { color, width, gradient: None }
+        OutlineStep { color, width, align: OutlineAlign::Outside, join: LineJoin::Round, gradient: None }
     }
 
     pub fn paint(&self) -> Paint {
@@ -1967,6 +2055,87 @@ impl OutlineStep {
 }
 
 impl Shape {
+    /// Image fills in this shape and everything inside it (children, extra
+    /// fills, clip and mask shapes).
+    pub fn image_refs(&self) -> Vec<u64> {
+        fn walk(s: &Shape, out: &mut Vec<u64>) {
+            for p in s.fill.iter().chain(s.fills.iter()) {
+                if let Paint::Image(img) = p {
+                    out.push(img.image);
+                }
+            }
+            if let Some(c) = &s.clip {
+                walk(c, out);
+            }
+            if let Some(m) = &s.mask {
+                walk(&m.shape, out);
+            }
+            for c in s.kind.children().into_iter().flatten() {
+                walk(c, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+
+    /// Rewrite every image fill's id (see [`Shape::image_refs`]).
+    pub fn remap_images(&mut self, f: &mut impl FnMut(u64) -> u64) {
+        for p in self.fill.iter_mut().chain(self.fills.iter_mut()) {
+            if let Paint::Image(img) = p {
+                img.image = f(img.image);
+            }
+        }
+        if let Some(c) = &mut self.clip {
+            c.remap_images(f);
+        }
+        if let Some(m) = &mut self.mask {
+            m.shape.remap_images(f);
+        }
+        for c in self.kind.children_mut().into_iter().flatten() {
+            c.remap_images(f);
+        }
+    }
+
+    /// Outline steps and extrusion in the order they apply (each wraps the
+    /// shape with the steps before it).
+    pub fn geometry_steps(&self) -> Vec<GeoStep> {
+        let n = self.outlines.len();
+        let mut out: Vec<GeoStep> = (0..n).map(GeoStep::Outline).collect();
+        if let Some(e) = &self.extrude {
+            out.insert(e.after.min(n), GeoStep::Extrude);
+        }
+        out
+    }
+
+    /// Reorder the outline / extrusion stack (a permutation of
+    /// [`Shape::geometry_steps`]).
+    pub fn set_geometry_order(&mut self, order: &[GeoStep]) {
+        let old = std::mem::take(&mut self.outlines);
+        for st in order {
+            match st {
+                GeoStep::Outline(i) => self.outlines.extend(old.get(*i).cloned()),
+                GeoStep::Extrude => {
+                    let n = self.outlines.len();
+                    if let Some(e) = &mut self.extrude {
+                        e.after = n;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gradients of the outline steps and the extrusion.
+    pub fn ring_gradients(&self) -> impl Iterator<Item = &Gradient> {
+        self.outlines.iter().filter_map(|o| o.gradient.as_ref()).chain(self.extrude.iter().filter_map(|e| e.gradient.as_ref()))
+    }
+
+    /// Outline rings or an extrusion: geometry drawn around the shape.
+    pub fn has_rings(&self) -> bool {
+        !self.outlines.is_empty() || self.extrude.is_some()
+    }
+
+
     pub fn new(kind: ShapeKind) -> Self {
         Shape {
             id: 0,
@@ -1985,6 +2154,7 @@ impl Shape {
             blur: 0.0,
             noise: 0.0,
             outlines: Vec::new(),
+            extrude: None,
             clip: None,
             component: None,
             fill_key: None,
@@ -2984,16 +3154,11 @@ impl Document {
         self.colors.retain(|k| k.id != id);
     }
 
-    /// Remove images that no shape references anymore.
+    /// Remove images that no shape references anymore. Only for copies
+    /// being written out: undo snapshots don't hold images, so the live
+    /// document keeps them for shapes an undo may bring back.
     pub fn gc_images(&mut self) {
-        let used: std::collections::HashSet<u64> = self
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.fill {
-                Some(Paint::Image(f)) => Some(f.image),
-                _ => None,
-            })
-            .collect();
+        let used: std::collections::HashSet<u64> = self.shapes.iter().flat_map(|s| s.image_refs()).collect();
         self.images.retain(|k, _| used.contains(k));
     }
 }

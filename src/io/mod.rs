@@ -27,7 +27,7 @@ pub struct Item<'a> {
     /// Clip mask outline (document space) and its fill rule.
     pub clip: Option<(BezPath, crate::document::FillRule)>,
     /// Outline-effect rings, outermost first (not clipped).
-    pub rings: Vec<(BezPath, crate::document::Paint)>,
+    pub rings: render::Rings,
     /// For a group with effects: how many following items are its
     /// descendants (its `path` is their combined outline). Zero otherwise.
     pub span: usize,
@@ -86,7 +86,7 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
         if fx {
             let mut g = s.clone().into_owned();
             g.opacity = a;
-            let rings = if g.outlines.is_empty() { Vec::new() } else { render::outline_rings(&g, &BezPath::new(), fonts) };
+            let rings = if !g.has_rings() { Default::default() } else { render::outline_rings(&g, &BezPath::new(), fonts) };
             let mask = mask_items(&g, doc, fonts);
             out.push(Item { shape: std::borrow::Cow::Owned(g), path: BezPath::new(), clip: None, rings, span: 0, text: None, mask });
         }
@@ -112,7 +112,7 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
     };
     let (path, text) = render::compute_outline(&s, fonts);
     let clip = s.clip.as_ref().map(|c| (render::compute_outline(c, fonts).0, c.fill_rule));
-    let rings = if s.outlines.is_empty() { Vec::new() } else { render::outline_rings(&s, &path, fonts) };
+    let rings = if !s.has_rings() { Default::default() } else { render::outline_rings(&s, &path, fonts) };
     // `path` holds every glyph, whatever its colour.
     if text.as_ref().is_some_and(|t| real_text && real_text_ok(&s, t)) {
         let mask = mask_items(&s, doc, fonts);
@@ -133,8 +133,9 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
                 piece.fill = Some(crate::document::Paint::Solid(c));
                 piece.fill_key = None;
                 piece.outlines.clear();
+                piece.extrude = None;
                 let mask = mask_items(&piece, doc, fonts);
-                out.push(Item { shape: std::borrow::Cow::Owned(piece), path: p, clip: clip.clone(), rings: Vec::new(), span: 0, text: None, mask });
+                out.push(Item { shape: std::borrow::Cow::Owned(piece), path: p, clip: clip.clone(), rings: Default::default(), span: 0, text: None, mask });
             }
         }
         None => {

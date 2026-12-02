@@ -10,7 +10,11 @@ use crate::ui::theme::{self, TEXT, TEXT_DIM, TEXT_FAINT};
 use crate::ui::widgets;
 
 /// Indent of rows under a section header.
-const SECTION_INDENT: f32 = 10.0;
+const SECTION_INDENT: f32 = 18.0;
+/// Extra indent per nesting level.
+const INDENT: f32 = 18.0;
+/// Width of a row's fold caret.
+const CARET_W: f32 = 18.0;
 
 enum Item {
     /// Section header: artboard (None: outside artboards), member count.
@@ -417,6 +421,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // Height of the rows skipped (out of view) since the last drawn one.
         let gap = ui.spacing().item_spacing.y;
         let mut skipped = 0.0f32;
+        // Tree guides: (depth, row rect, gap before the icon); section
+        // headers are depth -1.
+        let mut guides: Vec<(i32, egui::Rect, f32)> = Vec::new();
+        let gap_of = |app: &App, id: u64, depth: usize| if depth > 0 && !app.doc.get(id).is_some_and(|s| s.kind.is_container()) { CARET_W } else { 0.0 };
         let flush = |ui: &mut Ui, skipped: &mut f32| {
             if *skipped > 0.0 {
                 ui.allocate_space(vec2(ui.available_width(), *skipped - gap));
@@ -428,6 +436,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Item::Header(sec, n) => {
                     flush(ui, &mut skipped);
                     let rect = section_header(app, ui, *sec, *n, row_h);
+                    guides.push((-1, rect, 0.0));
                     slots.push((Slot::Header(*sec), rect));
                     continue;
                 }
@@ -437,6 +446,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let rect = egui::Rect::from_min_size(ui.cursor().min + vec2(0.0, skipped), vec2(ui.available_width(), row_h));
             if !ui.is_rect_visible(rect) && app.renaming.as_ref().map(|r| r.0) != Some(*id) {
                 skipped += row_h + gap;
+                guides.push((depth as i32, rect, gap_of(app, *id, depth)));
                 slots.push((Slot::Row(*id, sec, depth, accepts_drop(app, *id)), rect));
                 continue;
             }
@@ -448,6 +458,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let is_compound = s.kind.is_container();
             let selected = selection.contains(id);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click_and_drag());
+            guides.push((depth as i32, rect, gap_of(app, *id, depth)));
             slots.push((Slot::Row(*id, sec, depth, accepts_drop(app, *id)), rect));
             let hovered = resp.hovered() || app.hover == Some(*id);
             let bg = if selected {
@@ -463,7 +474,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
             child.spacing_mut().item_spacing.x = 6.0;
-            child.add_space(SECTION_INDENT + depth as f32 * 14.0);
+            child.add_space(SECTION_INDENT + depth as f32 * INDENT);
             if is_compound {
                 let open = is_open(&child, *id, &ancestors);
                 let r = widgets::mini_icon(&mut child, if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }, TEXT_DIM);
@@ -471,7 +482,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     child.data_mut(|d| d.insert_temp(open_key(*id), !open));
                 }
             } else if depth > 0 {
-                child.add_space(16.0);
+                child.add_space(CARET_W);
             }
             if thumb {
                 // Thumbnail on a neutral tile.
@@ -572,6 +583,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         }
         flush(ui, &mut skipped);
+        paint_guides(ui, &guides);
         // Drag & drop: restack, or move into another artboard.
         if let Some(drag_id) = app.layer_drag {
             let target = ui.input(|i| i.pointer.interact_pos()).and_then(|pos| drop_target(&slots, pos.y));
@@ -581,7 +593,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.painter().rect_stroke(r, CornerRadius::same(3), Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
                 } else {
                     let x = slots.first().map(|r| r.1.x_range()).unwrap_or(egui::Rangef::new(0.0, 0.0));
-                    let x = egui::Rangef::new(x.min + SECTION_INDENT + m.depth as f32 * 14.0, x.max);
+                    let x = egui::Rangef::new(x.min + SECTION_INDENT + m.depth as f32 * INDENT, x.max);
                     ui.painter().hline(x, m.y, Stroke::new(2.0, theme::ACCENT));
                     ui.painter().circle_filled(egui::pos2(x.min + 2.0, m.y), 3.0, theme::ACCENT);
                 }
@@ -615,6 +627,34 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
     });
     let _ = Align2::CENTER_CENTER;
+}
+
+/// Tree outline: from each header / container, a vertical line down to its
+/// last child, with a tick into every child row.
+fn paint_guides(ui: &Ui, rows: &[(i32, egui::Rect, f32)]) {
+    let stroke = Stroke::new(1.0, theme::BORDER.gamma_multiply(1.6));
+    let painter = ui.painter();
+    // Centre x of the caret of a row at `depth` (headers: their own caret).
+    let caret_x = |r: &egui::Rect, depth: i32| if depth < 0 { r.min.x + 4.0 + CARET_W / 2.0 } else { r.min.x + 6.0 + SECTION_INDENT + depth as f32 * INDENT + CARET_W / 2.0 };
+    for (i, (d, pr, _)) in rows.iter().enumerate() {
+        let x = caret_x(pr, *d).round() + 0.5;
+        let mut last = None;
+        for (cd, cr, gap) in &rows[i + 1..] {
+            if *cd <= *d {
+                break;
+            }
+            if *cd == d + 1 {
+                // Tick to just before the child's caret / icon.
+                let y = cr.center().y.round() + 0.5;
+                let end = cr.min.x + 6.0 + SECTION_INDENT + *cd as f32 * INDENT + gap - 3.0;
+                painter.hline(egui::Rangef::new(x, end), y, stroke);
+                last = Some(y);
+            }
+        }
+        if let Some(y) = last {
+            painter.vline(x, egui::Rangef::new(pr.bottom() - 3.0, y), stroke);
+        }
+    }
 }
 
 /// Layers can be dropped into groups and compounds (not instances, whose

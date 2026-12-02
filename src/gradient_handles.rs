@@ -10,6 +10,14 @@ use kurbo::{Affine, Point, Shape as _};
 use crate::app::{App, Tool};
 use crate::document::{Gradient, GradientKind, GradientStop, Paint, Rgba};
 
+/// Gradient of an outline step or the extrusion.
+fn ring_gradient(s: &crate::document::Shape, step: crate::document::GeoStep) -> Option<&Gradient> {
+    match step {
+        crate::document::GeoStep::Outline(i) => s.outlines.get(i)?.gradient.as_ref(),
+        crate::document::GeoStep::Extrude => s.extrude.as_ref()?.gradient.as_ref(),
+    }
+}
+
 /// Part of the gradient overlay under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GradPart {
@@ -34,6 +42,12 @@ impl App {
         Some(s.transform * Affine::new([lb.width().max(1e-9), 0.0, 0.0, lb.height().max(1e-9), lb.x0, lb.y0]))
     }
 
+    /// The outline step / extrusion whose gradient the handles edit (the
+    /// Fill tool always edits the fill).
+    fn grad_ring(&self) -> Option<crate::document::GeoStep> {
+        if self.tool == Tool::Fill { None } else { self.ui.gradient_ring }
+    }
+
     /// (shape id, unit box → document, gradient) when handles should show.
     pub fn gradient_frame(&mut self) -> Option<(u64, Affine, Gradient)> {
         if self.selection.len() != 1 {
@@ -47,6 +61,16 @@ impl App {
         };
         if !on {
             return None;
+        }
+        if let Some(step) = self.grad_ring() {
+            // A ring's gradient lives in the ring's own box.
+            let s = self.doc.get(id)?.clone();
+            let g = ring_gradient(&s, step)?.clone();
+            let c = self.cache.update(&s, &mut self.fonts);
+            let k = c.rings.steps.iter().position(|st| *st == step)?;
+            let lb = crate::render::ring_bounds(&s, &c.rings.list.get(k)?.0);
+            let m = s.transform * Affine::new([lb.width().max(1e-9), 0.0, 0.0, lb.height().max(1e-9), lb.x0, lb.y0]);
+            return Some((id, m, g));
         }
         let Some(Paint::Gradient(g)) = self.doc.get(id)?.fill.clone() else { return None };
         let m = self.gradient_box(id)?;
@@ -163,9 +187,23 @@ impl App {
     }
 
     pub fn edit_gradient(&mut self, id: u64, f: impl FnOnce(&mut Gradient)) {
-        if let Some(s) = self.doc.get_mut(id) {
-            if let Some(Paint::Gradient(g)) = &mut s.fill {
-                f(g);
+        let ring = self.grad_ring();
+        let Some(s) = self.doc.get_mut(id) else { return };
+        match ring {
+            Some(crate::document::GeoStep::Outline(i)) => {
+                if let Some(g) = s.outlines.get_mut(i).and_then(|o| o.gradient.as_mut()) {
+                    f(g);
+                }
+            }
+            Some(crate::document::GeoStep::Extrude) => {
+                if let Some(g) = s.extrude.as_mut().and_then(|e| e.gradient.as_mut()) {
+                    f(g);
+                }
+            }
+            None => {
+                if let Some(Paint::Gradient(g)) = &mut s.fill {
+                    f(g);
+                }
             }
         }
     }

@@ -129,7 +129,7 @@ impl App {
     /// Bake the outline effect into real shapes: one filled ring per step
     /// (with its colour or gradient) under the shape, which loses the effect.
     pub fn expand_outlines(&mut self) {
-        let targets: Vec<Shape> = self.selected_shapes().into_iter().filter(|s| !s.outlines.is_empty()).cloned().collect();
+        let targets: Vec<Shape> = self.selected_shapes().into_iter().filter(|s| s.has_rings()).cloned().collect();
         if targets.is_empty() {
             self.notify("Select a shape with an outline effect");
             return;
@@ -140,10 +140,22 @@ impl App {
             let path = self.cache.update(&s, &mut self.fonts).doc_path.clone();
             let rings = crate::render::outline_rings(&s, &path, &mut self.fonts);
             let mut idx = self.doc.index_of(s.id).unwrap_or(0);
-            let n = rings.len();
-            for (k, (rp, paint)) in rings.into_iter().enumerate() {
+            let n_out = s.outlines.len();
+            let n_under = rings.list.len() - rings.over;
+            for (k, ((rp, paint), step)) in rings.list.into_iter().zip(rings.steps).enumerate() {
+                // Inside / centred outlines go over the shape.
+                if k == n_under {
+                    idx = self.doc.index_of(s.id).map(|i| i + 1).unwrap_or(idx);
+                }
+                if rp.elements().is_empty() {
+                    continue;
+                }
                 let mut out = Shape::new(ShapeKind::Path(geom::bez_to_pathdata(&rp)));
-                out.name = if n == 1 { format!("{} (outline)", s.name) } else { format!("{} (outline {})", s.name, k + 1) };
+                out.name = match step {
+                    crate::document::GeoStep::Extrude => format!("{} (extrusion)", s.name),
+                    crate::document::GeoStep::Outline(i) if n_out > 1 => format!("{} (outline {})", s.name, i + 1),
+                    _ => format!("{} (outline)", s.name),
+                };
                 out.stroke = None;
                 out.fill_rule = FillRule::EvenOdd;
                 out.opacity = s.opacity;
@@ -170,6 +182,7 @@ impl App {
             }
             if let Some(o) = self.doc.get_mut(s.id) {
                 o.outlines.clear();
+                o.extrude = None;
             }
         }
         self.selection = sel;
@@ -213,7 +226,7 @@ impl App {
 
     pub fn copy_style(&mut self) {
         if let Some(s) = self.selected_shapes().first() {
-            self.style_clip = Some(StyleClip { fill: s.fill.clone(), stroke: s.stroke.clone(), opacity: s.opacity, shadow: s.shadow.clone(), inner_shadow: s.inner_shadow.clone(), blur: s.blur, noise: s.noise, outlines: s.outlines.clone(), fill_key: s.fill_key, stroke_key: s.stroke_key });
+            self.style_clip = Some(StyleClip { fill: s.fill.clone(), stroke: s.stroke.clone(), opacity: s.opacity, shadow: s.shadow.clone(), inner_shadow: s.inner_shadow.clone(), blur: s.blur, noise: s.noise, outlines: s.outlines.clone(), extrude: s.extrude.clone(), fill_key: s.fill_key, stroke_key: s.stroke_key });
             self.notify("Style copied");
         }
     }
@@ -234,6 +247,7 @@ impl App {
                 s.blur = st.blur;
                 s.noise = st.noise;
                 s.outlines = st.outlines.clone();
+                s.extrude = st.extrude.clone();
                 s.fill_key = st.fill_key;
                 s.stroke_key = st.stroke_key;
             }

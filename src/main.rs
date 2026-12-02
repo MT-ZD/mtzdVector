@@ -18,6 +18,7 @@ mod components;
 mod document;
 mod eyedropper;
 mod fonts;
+mod geo_memo;
 mod geom;
 mod gradient_handles;
 mod headless;

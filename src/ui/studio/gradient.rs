@@ -107,6 +107,31 @@ pub fn editor(app: &mut crate::app::App, ui: &mut Ui, g: &mut Gradient) {
             ui.data_mut(|d| d.insert_temp(grab_key, false));
         }
     }
+    // Right-click a stop: copy / paste its colour.
+    if sresp.secondary_clicked() {
+        if let Some(i) = sresp.interact_pointer_pos().and_then(|p| nearest(p.x, g)) {
+            sel = i;
+        }
+    }
+    let clip = app.ui.paint_clip.clone();
+    let mut stop_action = None;
+    sresp.context_menu(|ui| stop_action = super::design::well_menu(ui, clip.as_ref()));
+    if sel < g.stops.len() {
+        match stop_action {
+            Some(super::design::WellAction::Copy) => {
+                let c = g.stops[sel].color;
+                ui.ctx().copy_text(c.to_hex());
+                app.notify(format!("Copied {}", c.with_alpha(1.0).to_hex()));
+                app.ui.paint_clip = Some(crate::document::Paint::Solid(c));
+            }
+            Some(super::design::WellAction::Paste) => {
+                if let Some(c) = clip.as_ref().and_then(|p| p.representative()) {
+                    g.stops[sel].color = c;
+                }
+            }
+            None => {}
+        }
+    }
     let grabbing = sresp.dragged() && ui.data(|d| d.get_temp::<bool>(grab_key).unwrap_or(false));
     if grabbing && sresp.drag_delta() != egui::Vec2::ZERO {
         if let (Some(p), true) = (sresp.interact_pointer_pos(), sel < g.stops.len()) {

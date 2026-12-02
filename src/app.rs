@@ -417,6 +417,7 @@ pub struct StyleClip {
     pub blur: f64,
     pub noise: f32,
     pub outlines: Vec<crate::document::OutlineStep>,
+    pub extrude: Option<crate::document::Extrude>,
     pub fill_key: Option<u64>,
     pub stroke_key: Option<u64>,
 }
@@ -638,6 +639,8 @@ impl App {
             return;
         }
         self.prev_tool = Some(self.tool);
+        // Leaving the eyedropper: a panel picker stops waiting for it.
+        self.ui.pick_into = None;
         self.finish_pen();
         self.finish_text_edit();
         self.builder = None;
@@ -699,7 +702,7 @@ impl App {
         for id in std::mem::take(&mut self.selection) {
             self.doc.remove(id);
         }
-        self.doc.gc_images();
+        // Images stay (undo snapshots don't hold them); saving drops unused ones.
         self.node_sel.clear();
     }
 
@@ -953,9 +956,7 @@ impl App {
         for s in &p.shapes {
             let mut s = s.clone();
             s.id = 0;
-            if let Some(Paint::Image(f)) = &mut s.fill {
-                f.image = map.get(&f.image).copied().unwrap_or(f.image);
-            }
+            s.remap_images(&mut |i| map.get(&i).copied().unwrap_or(i));
             self.doc.fix_key_links(&mut s);
             let id = self.doc.add_shape(s);
             self.instance_from_copy(&p.shapes[ids.len()], id);

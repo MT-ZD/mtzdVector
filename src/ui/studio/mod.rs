@@ -286,6 +286,9 @@ pub fn edit_selection(app: &mut App, ui: &mut Ui, f: impl FnOnce(&mut App, &mut 
         if p.outlines != base.outlines {
             s.outlines = p.outlines.clone();
         }
+        if p.extrude != base.extrude {
+            s.extrude = p.extrude.clone();
+        }
         if p.fill_rule != base.fill_rule {
             s.fill_rule = p.fill_rule;
         }

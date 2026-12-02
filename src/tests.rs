@@ -511,6 +511,48 @@ mod app_tests {
     }
 
     #[test]
+    fn pasted_images_survive_delete_undo_copy_and_save() {
+        use crate::platform::clipboard::{self, ClipContent};
+        let mut png = Vec::new();
+        image::RgbaImage::from_fn(4, 4, |x, _| image::Rgba([(x * 60) as u8, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut app = App::new(egui::Context::default(), None);
+        app.paste_content(ClipContent::Image(png.clone()), None);
+        let img = app.selection[0];
+        let has_image = |app: &App, id: u64| app.doc.get(id).is_some_and(|s| s.image_refs().iter().all(|i| app.doc.images.contains_key(i)) && !s.image_refs().is_empty());
+        assert!(has_image(&app, img));
+        // Delete, undo: the picture comes back with its pixels.
+        app.selection = vec![img];
+        app.delete_selection();
+        app.undo();
+        assert!(has_image(&app, img), "undo restores the image data");
+        // Inside groups: deleting something else keeps it; copy/paste and save carry it.
+        app.selection = vec![img];
+        app.group_selection();
+        let g = app.selection[0];
+        app.selection = vec![g];
+        app.group_selection();
+        let outer = app.selection[0];
+        let other = app.doc.add_shape(Shape::new(ShapeKind::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] }));
+        app.selection = vec![other];
+        app.delete_selection();
+        assert!(has_image(&app, img));
+        let p = clipboard::build_payload(&app.doc, &[outer]);
+        assert_eq!(p.images.len(), 1, "nested image travels with the copy");
+        let mut other_app = App::new(egui::Context::default(), None);
+        other_app.paste_content(ClipContent::Internal(p), None);
+        let pasted = other_app.selection[0];
+        assert!(has_image(&other_app, pasted));
+        let bytes = crate::io::native::encode(&app.doc, None, crate::io::native::SaveOptions { backup: false, preview: false }).unwrap();
+        let back = crate::io::native::decode(&bytes).unwrap();
+        assert_eq!(back.images.len(), 1);
+        // Unused images aren't written.
+        app.selection = vec![outer];
+        app.delete_selection();
+        let bytes = crate::io::native::encode(&app.doc, None, crate::io::native::SaveOptions { backup: false, preview: false }).unwrap();
+        assert!(crate::io::native::decode(&bytes).unwrap().images.is_empty());
+    }
+
+    #[test]
     fn subtract_takes_the_bottom_shapes_place() {
         let (mut app, ia, ib) = app_with_squares();
         // Something between the two, and the bottom one in a group.
@@ -1696,6 +1738,198 @@ mod app_tests {
     }
 
     #[test]
+    fn outline_steps_inside_center_outside() {
+        use crate::document::{OutlineAlign, OutlineStep, Rgba};
+        let area = |p: &kurbo::BezPath| crate::boolean::area(&crate::boolean::path_to_polys(p, crate::document::FillRule::EvenOdd));
+        let mut fonts = crate::fonts::FontManager::new(egui::Context::default());
+        let mut sq = Shape::new(ShapeKind::Rect { w: 100.0, h: 100.0, radii: [0.0; 4] });
+        let path = sq.transform * crate::geom::local_path(&sq.kind);
+        let step = |a: OutlineAlign, w: f64| OutlineStep { align: a, ..OutlineStep::new(Rgba::WHITE, w) };
+        // Inside: a 10 px band inside the edge, painted over the shape.
+        sq.outlines = vec![step(OutlineAlign::Inside, 10.0)];
+        let r = crate::render::outline_rings(&sq, &path, &mut fonts);
+        assert_eq!((r.list.len(), r.over), (1, 1));
+        assert!((area(&r.list[0].0) - (10000.0 - 6400.0)).abs() < 1.0, "{}", area(&r.list[0].0));
+        // Centre: 5 px each side (round outside corners), over the shape.
+        sq.outlines = vec![step(OutlineAlign::Center, 10.0)];
+        let r = crate::render::outline_rings(&sq, &path, &mut fonts);
+        let want = 110.0 * 110.0 - (4.0 - std::f64::consts::PI) * 25.0 - 90.0 * 90.0;
+        assert!((area(&r.list[0].0) - want).abs() < 2.0, "{} vs {want}", area(&r.list[0].0));
+        assert_eq!(r.over, 1);
+        // Inside, then outside: the outside ring starts at the shape's edge
+        // (an inside ring doesn't grow it); under first, over last.
+        sq.outlines = vec![step(OutlineAlign::Inside, 10.0), step(OutlineAlign::Outside, 10.0)];
+        let r = crate::render::outline_rings(&sq, &path, &mut fonts);
+        assert_eq!((r.list.len(), r.over), (2, 1));
+        let b = crate::geom::path_bounds(&r.list[0].0).unwrap();
+        assert!((b.x0 + 10.0).abs() < 0.5 && (b.x1 - 110.0).abs() < 0.5, "{b:?}");
+        assert_eq!(r.steps, vec![crate::document::GeoStep::Outline(1), crate::document::GeoStep::Outline(0)]);
+        // Corner types on a square's 10 px outside ring: sharp, round, bevelled.
+        use crate::document::LineJoin;
+        for (join, want) in [(LineJoin::Miter, 4400.0), (LineJoin::Round, 4400.0 - 4.0 * (100.0 - 25.0 * std::f64::consts::PI)), (LineJoin::Bevel, 4200.0)] {
+            sq.outlines = vec![OutlineStep { join, ..step(OutlineAlign::Outside, 10.0) }];
+            let r = crate::render::outline_rings(&sq, &path, &mut fonts);
+            assert!((area(&r.list[0].0) - want).abs() < 3.0, "{join:?}: {} vs {want}", area(&r.list[0].0));
+        }
+        // A sharp ring around a round one follows its rounded corners.
+        sq.outlines = vec![step(OutlineAlign::Outside, 10.0), OutlineStep { join: LineJoin::Miter, ..step(OutlineAlign::Outside, 10.0) }];
+        let r = crate::render::outline_rings(&sq, &path, &mut fonts);
+        let outer = 140.0 * 140.0 - 4.0 * (400.0 - 100.0 * std::f64::consts::PI);
+        let first = 120.0 * 120.0 - 4.0 * (100.0 - 25.0 * std::f64::consts::PI);
+        assert!((area(&r.list[0].0) - (outer - first)).abs() < 8.0, "{} vs {}", area(&r.list[0].0), outer - first);
+        // Saved only when not round.
+        let json = serde_json::to_string(&step(OutlineAlign::Outside, 1.0)).unwrap();
+        assert!(!json.contains("join"), "{json}");
+        // SVG: the inside ring is written after the shape itself.
+        let mut doc = crate::document::Document::default();
+        sq.fill = Some(Paint::Solid(Rgba::from_hex("#123456").unwrap()));
+        sq.outlines = vec![OutlineStep { align: OutlineAlign::Inside, ..OutlineStep::new(Rgba::from_hex("#ABCDEF").unwrap(), 10.0) }];
+        doc.add_shape(sq);
+        let svg = crate::io::svg::export_svg(&doc, &mut fonts, &Default::default());
+        assert!(svg.find("#123456").unwrap() < svg.find("#ABCDEF").unwrap(), "{svg}");
+    }
+
+    #[test]
+    fn group_effects_wrap_member_effects_and_reuse_geometry() {
+        use crate::document::{OutlineStep, Rgba};
+        let mut fonts = crate::fonts::FontManager::new(egui::Context::default());
+        // A member with a 10 px outline; the group's 5 px outline goes
+        // around that (not around the bare square).
+        let mut sq = Shape::new(ShapeKind::Rect { w: 100.0, h: 100.0, radii: [0.0; 4] });
+        sq.transform = Affine::translate((1000.0, 1000.0));
+        sq.outlines = vec![OutlineStep::new(Rgba::BLACK, 10.0)];
+        let mut g = Shape::new(ShapeKind::Group { children: vec![sq.clone()] });
+        g.outlines = vec![OutlineStep::new(Rgba::WHITE, 5.0)];
+        let r = crate::render::outline_rings(&g, &kurbo::BezPath::new(), &mut fonts);
+        let b = crate::geom::path_bounds(&r.list[0].0).unwrap();
+        assert!((b.x0 - 985.0).abs() < 0.5 && (b.x1 - 1115.0).abs() < 0.5, "{b:?}");
+        // A member's extrusion is part of what the group wraps.
+        let mut sq2 = sq.clone();
+        sq2.extrude = Some(crate::document::Extrude { dy: 40.0, ..crate::document::Extrude::new(None) });
+        g.kind = ShapeKind::Group { children: vec![sq2.clone()] };
+        let r = crate::render::outline_rings(&g, &kurbo::BezPath::new(), &mut fonts);
+        let b = crate::geom::path_bounds(&r.list[0].0).unwrap();
+        assert!((b.y1 - 1155.0).abs() < 0.5, "{b:?}");
+        // Memo: recolouring computes no geometry; changing the last step
+        // recomputes only that one.
+        let path = sq2.transform * crate::geom::local_path(&sq2.kind);
+        sq2.outlines.push(OutlineStep::new(Rgba::WHITE, 7.0));
+        crate::render::outline_rings(&sq2, &path, &mut fonts);
+        let misses = || crate::geo_memo::STEP_MISSES.with(|m| m.get());
+        let m0 = misses();
+        sq2.outlines[0].color = Rgba::from_hex("#FF0000").unwrap();
+        sq2.extrude.as_mut().unwrap().color = Rgba::from_hex("#00FF00").unwrap();
+        let r = crate::render::outline_rings(&sq2, &path, &mut fonts);
+        assert_eq!(misses(), m0, "colour only");
+        assert!(r.list.iter().any(|(_, p)| *p == Paint::Solid(Rgba::from_hex("#FF0000").unwrap())));
+        sq2.outlines[1].width = 9.0;
+        crate::render::outline_rings(&sq2, &path, &mut fonts);
+        // Stack: outline 1, outline 2, extrusion. Outline 1 is reused.
+        assert_eq!(misses(), m0 + 2, "the changed step and the extrusion after it");
+    }
+
+    #[test]
+    fn sharp_nodes_with_handles() {
+        use crate::document::{Node, PathData, SubPath};
+        let pt = kurbo::Point::new;
+        let nodes = vec![Node::corner(pt(0.0, 0.0)), Node::corner(pt(90.0, 0.0)), Node::corner(pt(90.0, 60.0))];
+        let mut app = App::new(egui::Context::default(), None);
+        let id = app.doc.add_shape(Shape::new(ShapeKind::Path(PathData { subpaths: vec![SubPath { nodes, closed: true }] })));
+        let before = app.cache.update(&app.doc.get(id).unwrap().clone(), &mut app.fonts).doc_path.clone();
+        app.tool = crate::app::Tool::Node;
+        app.selection = vec![id];
+        app.node_sel = vec![(id, 0, 1)];
+        assert!(crate::commands::Cmd::NodesCusp.enabled(&app));
+        crate::commands::Cmd::NodesCusp.run(&mut app, &egui::Context::default());
+        let ShapeKind::Path(pd) = &app.doc.get(id).unwrap().kind else { panic!() };
+        let n = &pd.subpaths[0].nodes[1];
+        // Handles a third of the way along each segment; still a corner.
+        assert_eq!((n.hin, n.hout, n.smooth), (Some(pt(60.0, 0.0)), Some(pt(90.0, 20.0)), false));
+        // Same outline as before.
+        let s = app.doc.get(id).unwrap().clone();
+        let after = app.cache.update(&s, &mut app.fonts).doc_path.clone();
+        let area = |p: &kurbo::BezPath| crate::boolean::area(&crate::boolean::path_to_polys(p, crate::document::FillRule::NonZero));
+        assert!((area(&before) - area(&after)).abs() < 1e-6);
+        // A smooth node keeps its handles and stops mirroring them.
+        app.node_sel = vec![(id, 0, 0)];
+        crate::commands::Cmd::NodesSmooth.run(&mut app, &egui::Context::default());
+        let ShapeKind::Path(pd) = &app.doc.get(id).unwrap().kind else { panic!() };
+        let smooth = pd.subpaths[0].nodes[0].clone();
+        crate::commands::Cmd::NodesCusp.run(&mut app, &egui::Context::default());
+        let ShapeKind::Path(pd) = &app.doc.get(id).unwrap().kind else { panic!() };
+        let cusp = &pd.subpaths[0].nodes[0];
+        assert_eq!((cusp.hin, cusp.hout, cusp.smooth), (smooth.hin, smooth.hout, false));
+    }
+
+    #[test]
+    fn extrude_effect_sweeps_under_the_shape() {
+        use crate::document::{Extrude, Rgba};
+        // A 100×100 square swept 30 px down: a 100×30 band under it.
+        let sq: crate::boolean::Polys = vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]];
+        let sw = crate::boolean::sweep(&sq, 0.0, 30.0);
+        assert!((crate::boolean::area(&sw) - 13000.0).abs() < 1e-6);
+        // Diagonal: square + parallelogram sides (100·100 + 2·30·100).
+        let sw = crate::boolean::sweep(&sq, 30.0, 30.0);
+        assert!((crate::boolean::area(&sw) - 16000.0).abs() < 1e-6, "{}", crate::boolean::area(&sw));
+        // A ring (hole) sweeps over its own hole.
+        let ring: crate::boolean::Polys = vec![sq[0].clone(), vec![[25.0, 25.0], [25.0, 75.0], [75.0, 75.0], [75.0, 25.0]]];
+        let sw = crate::boolean::sweep(&ring, 0.0, 30.0);
+        assert!((crate::boolean::area(&sw) - (13000.0 - 50.0 * 20.0)).abs() < 1e-6, "{}", crate::boolean::area(&sw));
+
+        let mut app = App::new(egui::Context::default(), None);
+        let mut s = Shape::new(ShapeKind::Rect { w: 100.0, h: 100.0, radii: [0.0; 4] });
+        s.fill = Some(Paint::Solid(Rgba::from_hex("#FFD60A").unwrap()));
+        s.extrude = Some(Extrude::new(Some(Rgba::from_hex("#FFD60A").unwrap())));
+        s.extrude.as_mut().unwrap().dy = 30.0;
+        // Under an outline ring: the extrusion sweeps the ring too.
+        s.outlines.push(crate::document::OutlineStep::new(Rgba::from_hex("#FFFFFF").unwrap(), 5.0));
+        let id = app.doc.add_shape(s);
+        let s = app.doc.get(id).unwrap().clone();
+        let c = app.cache.update(&s, &mut app.fonts).clone();
+        assert_eq!(c.rings.list.len(), 2);
+        let (side, paint) = &c.rings.list[0];
+        assert!(matches!(paint, Paint::Solid(_)));
+        let b = crate::geom::path_bounds(side).unwrap();
+        assert!((b.y1 - 135.0).abs() < 0.5 && (b.y0 - 100.0).abs() < 1.0 && (b.x0 + 5.0).abs() < 0.5, "{b:?}");
+        assert!(c.ring_contains(kurbo::Point::new(50.0, 120.0)));
+        // Reordered: the outline comes after the extrusion and wraps it.
+        use crate::document::GeoStep;
+        assert_eq!(s.geometry_steps(), vec![GeoStep::Outline(0), GeoStep::Extrude]);
+        let mut s2 = s.clone();
+        s2.set_geometry_order(&[GeoStep::Extrude, GeoStep::Outline(0)]);
+        assert_eq!(s2.geometry_steps(), vec![GeoStep::Extrude, GeoStep::Outline(0)]);
+        // A gradient extrusion.
+        s2.extrude.as_mut().unwrap().gradient = Some(crate::document::Gradient::new(crate::document::GradientKind::Linear, Rgba::from_hex("#FF0000").unwrap(), Rgba::from_hex("#0000FF").unwrap()));
+        app.doc.replace(s2.clone());
+        let s2 = app.doc.get(id).unwrap().clone();
+        let c2 = app.cache.update(&s2, &mut app.fonts).clone();
+        // Rings outermost first: the outline, then the extrusion (now a gradient).
+        let ob = crate::geom::path_bounds(&c2.rings.list[0].0).unwrap();
+        let eb = crate::geom::path_bounds(&c2.rings.list[1].0).unwrap();
+        assert!((ob.y1 - 135.0).abs() < 0.5 && (ob.x0 + 5.0).abs() < 0.5, "outline around the extrusion: {ob:?}");
+        assert!((eb.y1 - 130.0).abs() < 0.5 && eb.x0.abs() < 0.5 && (eb.y0 - 100.0).abs() < 0.5, "extrusion of the bare square: {eb:?}");
+        assert!(matches!(c2.rings.list[1].1, Paint::Gradient(_)));
+        // Removing a step before the extrusion keeps the order of the rest.
+        let mut s3 = s2.clone();
+        s3.outlines.insert(0, crate::document::OutlineStep::new(Rgba::WHITE, 2.0));
+        s3.extrude.as_mut().unwrap().after = 1;
+        assert_eq!(s3.geometry_steps(), vec![GeoStep::Outline(0), GeoStep::Extrude, GeoStep::Outline(1)]);
+        s3.set_geometry_order(&[GeoStep::Extrude, GeoStep::Outline(1)]);
+        assert_eq!(s3.geometry_steps(), vec![GeoStep::Extrude, GeoStep::Outline(0)]);
+        assert_eq!(s3.outlines[0].width, 5.0);
+        app.doc.replace(s.clone());
+        let s = app.doc.get(id).unwrap().clone();
+        // Saved and loaded; expanded into a path named after it.
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Shape>(&json).unwrap().extrude, s.extrude);
+        app.selection = vec![id];
+        app.expand_outlines();
+        let names: Vec<String> = app.doc.shapes().iter().map(|s| s.name.clone()).collect();
+        assert!(names.iter().any(|n| n.ends_with("(extrusion)")), "{names:?}");
+        assert!(app.doc.get(id).unwrap().extrude.is_none());
+    }
+
+    #[test]
     fn imported_rectangles_stay_rectangles() {
         let svg = r##"<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
 <rect x="10" y="20" width="100" height="50" rx="8" fill="#FF0000"/>
@@ -1986,6 +2220,87 @@ mod app_tests {
         let gs = d.app.view.to_screen(kurbo::Point::new(1500.0, g.pos));
         d.drag(egui::pos2(gs.x, gs.y), egui::pos2(gs.x, ruler_y));
         assert!(d.app.doc.guides.is_empty());
+    }
+
+    #[test]
+    fn colour_wells_copy_and_paste() {
+        use crate::document::{Gradient, GradientKind, Paint, Rgba};
+        use crate::ui::studio::design::{well_clipboard, PaintRef, WellAction};
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), None);
+        let red = Rgba::rgb(1.0, 0.0, 0.0);
+        let blue = Rgba::rgb(0.0, 0.0, 1.0);
+        let grad = Gradient::new(GradientKind::Linear, red, blue);
+        let run = |app: &mut App, key: &str, action: WellAction, target: PaintRef| -> bool {
+            app.ui.well_action = Some((key.to_string(), action));
+            let mut out = false;
+            let mut target = Some(target);
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                // Another well's action is left alone.
+                assert!(!well_clipboard(app, ui, "other", PaintRef::Color(&mut Rgba::BLACK.clone())));
+                if let Some(t) = target.take() {
+                    out = well_clipboard(app, ui, key, t);
+                }
+            });
+            frame.textures_delta.clear();
+            assert!(app.ui.well_action.is_none());
+            out
+        };
+        // Copy a gradient fill.
+        let mut fill = Paint::Gradient(grad.clone());
+        assert!(!run(&mut app, "fill", WellAction::Copy, PaintRef::Paint(&mut fill)));
+        assert_eq!(app.ui.paint_clip, Some(Paint::Gradient(grad.clone())));
+        // Into an outline ring: the whole gradient.
+        let (mut c, mut g) = (Rgba::BLACK, None);
+        assert!(run(&mut app, "ring", WellAction::Paste, PaintRef::Ring(&mut c, &mut g)));
+        assert_eq!(g, Some(grad.clone()));
+        assert_eq!(c, red);
+        // Into a stroke colour: its average.
+        let mut stroke = Rgba::BLACK;
+        assert!(run(&mut app, "stroke", WellAction::Paste, PaintRef::Color(&mut stroke)));
+        assert_eq!(stroke, grad.average());
+        // Copy a solid colour, paste over the gradient fill and ring.
+        let mut solid = blue;
+        run(&mut app, "shadow", WellAction::Copy, PaintRef::Color(&mut solid));
+        assert!(run(&mut app, "fill", WellAction::Paste, PaintRef::Paint(&mut fill)));
+        assert_eq!(fill, Paint::Solid(blue));
+        assert!(run(&mut app, "ring", WellAction::Paste, PaintRef::Ring(&mut c, &mut g)));
+        assert_eq!((c, g), (blue, None));
+    }
+
+    #[test]
+    fn effect_gradients_get_canvas_handles() {
+        use crate::document::{Extrude, GeoStep, Gradient, GradientKind};
+        let mut d = Driver::new();
+        let id = d.app.doc.shapes()[0].id;
+        let (red, blue) = (Rgba::from_hex("#FF0000").unwrap(), Rgba::from_hex("#0000FF").unwrap());
+        if let Some(s) = d.app.doc.get_mut(id) {
+            s.fill = Some(Paint::Gradient(Gradient::new(GradientKind::Linear, red, blue)));
+            let mut ex = Extrude::new(None);
+            ex.dy = 40.0;
+            ex.gradient = Some(Gradient::new(GradientKind::Linear, blue, red));
+            s.extrude = Some(ex);
+        }
+        d.app.selection = vec![id];
+        d.frames(3, vec![]);
+        d.app.ui.gradient_edit = Some(id);
+        d.app.ui.gradient_ring = Some(GeoStep::Extrude);
+        // The handles span the extrusion's own box (under the shape).
+        let (_, m, _) = d.app.gradient_frame().unwrap();
+        let s = d.app.doc.get(id).unwrap().clone();
+        let side = crate::geom::path_bounds(&d.app.cache.update(&s, &mut d.app.fonts).rings.list[0].0).unwrap();
+        let end = m * kurbo::Point::new(1.0, 0.5);
+        assert!((end.x - side.x1).abs() < 0.5 && (end.y - side.center().y).abs() < 0.5, "{end:?} vs {side:?}");
+        // Dragging the end edits the extrusion's gradient, not the fill.
+        let fill_before = s.fill.clone();
+        let from = d.app.view.to_screen(end);
+        let to = d.app.view.to_screen(m * kurbo::Point::new(0.5, 1.0));
+        assert_eq!(d.app.gradient_handle_at(from), Some((id, crate::gradient_handles::GradPart::End)));
+        d.drag(from, to);
+        let s = d.app.doc.get(id).unwrap();
+        let g = s.extrude.as_ref().unwrap().gradient.as_ref().unwrap();
+        assert!((g.end[0] - 0.5).abs() < 0.02 && (g.end[1] - 1.0).abs() < 0.02, "{:?}", g.end);
+        assert_eq!(s.fill, fill_before);
     }
 
     #[test]
@@ -2995,11 +3310,11 @@ mod fx_tests {
         let (mut app, ids) = app_with(vec![s]);
         let s = app.doc.get(ids[0]).unwrap().clone();
         let c = app.cache.update(&s, &mut app.fonts);
-        assert!(matches!(c.rings[0].1, Paint::Gradient(_)), "outermost ring is the gradient step");
-        let ring = c.rings[0].0.clone();
+        assert!(matches!(c.rings.list[0].1, Paint::Gradient(_)), "outermost ring is the gradient step");
+        let ring = c.rings.list[0].0.clone();
         // The gradient spans the ring's own box: red at its left edge.
         let lb = crate::render::ring_bounds(&s, &ring);
-        let Paint::Gradient(g) = &c.rings[0].1 else { unreachable!() };
+        let Paint::Gradient(g) = &c.rings.list[0].1 else { unreachable!() };
         let gs = crate::render::GradSampler::new(&s, lb, g, 1.0);
         let left = gs.premul_at(kurbo::Point::new(lb.x0 + 0.5, 50.0));
         assert!(left[0] > 0.95 && left[2] < 0.05, "{left:?}");
@@ -3035,12 +3350,12 @@ mod fx_tests {
         let (mut app, ids) = app_with(vec![s]);
         let s = app.doc.get(ids[0]).unwrap().clone();
         let c = app.cache.update(&s, &mut app.fonts);
-        assert_eq!(c.rings.len(), 2);
+        assert_eq!(c.rings.list.len(), 2);
         // Outermost first: the black ring spans 5..15 outside the edge.
-        assert_eq!(c.rings[0].1, Paint::Solid(Rgba::BLACK));
-        let outer = boolean::bounds(&boolean::path_to_polys(&c.rings[0].0, FillRule::EvenOdd)).unwrap();
+        assert_eq!(c.rings.list[0].1, Paint::Solid(Rgba::BLACK));
+        let outer = boolean::bounds(&boolean::path_to_polys(&c.rings.list[0].0, FillRule::EvenOdd)).unwrap();
         assert!((outer.x0 + 15.0).abs() < 0.2, "{outer:?}");
-        let inner_area = boolean::area(&boolean::path_to_polys(&c.rings[1].0, FillRule::EvenOdd));
+        let inner_area = boolean::area(&boolean::path_to_polys(&c.rings.list[1].0, FillRule::EvenOdd));
         // Rounded 5px ring around a 100x100 square: 4*100*5 + pi*25.
         assert!((inner_area - (2000.0 + std::f64::consts::PI * 25.0)).abs() < 5.0, "{inner_area}");
         // Hits in the ring area select the shape.
@@ -3189,6 +3504,33 @@ fn fx_write_demo() {
     sh.shadow = Some(Shadow { blur: 24.0, dy: 10.0, dx: 0.0, ..Default::default() });
     doc.add_shape(sh);
     io::save_native(&doc, std::path::Path::new("/tmp/mtzd-demo4.mvec")).unwrap();
+    // 3D extrusion: a bold letter and a star, under an outline ring.
+    let mut doc = Document::default();
+    let td = TextData { content: "S".into(), family: f.families[0].clone(), weight: 900, size: 600.0, ..Default::default() };
+    let mut t = Shape::new(ShapeKind::Text(td));
+    t.transform = Affine::translate((80.0, 40.0));
+    t.fill = solid("#FFD60A");
+    // Extrusion first (a gradient), then a red outline around both.
+    let mut ex = crate::document::Extrude::new(None);
+    ex.dy = 60.0;
+    ex.gradient = Some(crate::document::Gradient::new(crate::document::GradientKind::Linear, Rgba::from_hex("#B8860B").unwrap(), Rgba::from_hex("#5C3A00").unwrap()));
+    ex.after = 0;
+    t.extrude = Some(ex);
+    t.outlines = vec![OutlineStep::new(Rgba::from_hex("#B50404").unwrap(), 20.0)];
+    doc.add_shape(t);
+    let mut st = Shape::new(ShapeKind::Star { w: 260.0, h: 260.0, points: 5, inner: 0.5, corner: 0.0 });
+    st.transform = Affine::translate((560.0, 140.0));
+    st.fill = solid("#3D8BFF");
+    st.outlines = vec![OutlineStep::new(Rgba::WHITE, 8.0)];
+    // White ring, extrusion, then a dark outline around everything.
+    st.outlines[0].align = crate::document::OutlineAlign::Inside;
+    st.outlines.push(OutlineStep { align: crate::document::OutlineAlign::Center, join: crate::document::LineJoin::Miter, ..OutlineStep::new(Rgba::from_hex("#1E1E1E").unwrap(), 6.0) });
+    st.extrude = Some(crate::document::Extrude { color: Rgba::from_hex("#1E3A8A").unwrap(), dx: 30.0, dy: 30.0, gradient: None, after: 1 });
+    doc.add_shape(st);
+    io::save_native(&doc, std::path::Path::new("/tmp/mtzd-extrude.mvec")).unwrap();
+    for (ext, bytes) in [("svg", io::svg::export_svg(&doc, &mut f, &Default::default()).into_bytes())] {
+        std::fs::write(format!("/tmp/mtzd-extrude.{ext}"), bytes).unwrap();
+    }
     std::fs::write("/tmp/mtzd-demo4.pdf", io::pdf::export(&doc, &mut f)).unwrap();
 }
 
@@ -4205,4 +4547,32 @@ fn text_showcase() {
     doc.add_shape(t2);
     let img = io::export::rasterize(&doc, &mut f, 1.0).unwrap();
     img.save("/tmp/text-showcase.png").unwrap();
+}
+
+/// Refitting a flattened outline (shape builder, booleans) stays on it,
+/// including long straight edges next to rounded corners.
+#[test]
+fn refit_curves_stay_on_the_outline() {
+    use crate::boolean;
+    for (corner, scale) in [(40.0, 1.0), (60.0, 4.0), (8.0, 1.0), (120.0, 10.0)] {
+        let path = geom::local_path(&ShapeKind::Star { w: 400.0 * scale, h: 400.0 * scale, points: 5, inner: 0.5, corner });
+        let polys = boolean::path_to_polys(&path, crate::document::FillRule::NonZero);
+        let pd = geom::polys_to_pathdata_smooth(&polys);
+        let nodes: usize = pd.subpaths.iter().map(|s| s.nodes.len()).sum();
+        assert!(nodes <= 40, "corner {corner} scale {scale}: {nodes} nodes");
+        let fitted = geom::pathdata_to_bez(&pd);
+        // Every point of the fitted curve lies on the original outline.
+        let mut worst: f64 = 0.0;
+        kurbo::flatten(&fitted, 0.01, |el| {
+            if let kurbo::PathEl::LineTo(p) | kurbo::PathEl::MoveTo(p) = el {
+                let d = polys
+                    .iter()
+                    .flat_map(|c| (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()])))
+                    .map(|(a, b)| kurbo::ParamCurveNearest::nearest(&kurbo::Line::new((a[0], a[1]), (b[0], b[1])), p, 1e-6).distance_sq.sqrt())
+                    .fold(f64::MAX, f64::min);
+                worst = worst.max(d);
+            }
+        });
+        assert!(worst < 0.3, "corner {corner} scale {scale}: fitted curve strays {worst:.2} px");
+    }
 }

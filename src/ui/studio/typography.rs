@@ -534,7 +534,7 @@ pub fn text_section(app: &mut App, ui: &mut Ui) {
                     let mut color = before.fill.unwrap_or(shape_fill);
                     let label = format!("#{}", color.to_hex());
                     let open = design::paint_row(app, ui, "text_range", WellPaint::Solid(color), &label, |_| {});
-                    let mut recolor = false;
+                    let mut recolor = design::well_clipboard(app, ui, "text_range", design::PaintRef::Color(&mut color));
                     if open {
                         design::editor_frame(ui, |ui| recolor = design::picker(app, ui, &mut color, egui::Id::new("text_range_color")));
                     }

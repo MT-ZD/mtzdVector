@@ -49,6 +49,7 @@ pub fn is_container(data: &[u8]) -> bool {
 pub fn encode(doc: &Document, fonts: Option<&mut FontManager>, opts: SaveOptions) -> Result<Vec<u8>, String> {
     let mut stripped = doc.clone();
     stripped.format_version = FORMAT_VERSION;
+    stripped.gc_images();
     let mut images = Vec::new();
     for (id, img) in stripped.images.iter_mut() {
         let ext = image_ext(&img.encoded);

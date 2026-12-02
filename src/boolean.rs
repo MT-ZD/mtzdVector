@@ -80,6 +80,12 @@ pub fn split_pieces(p: &Polys) -> Vec<Polys> {
 /// Grow (`d` > 0) or shrink (`d` < 0) areas by |d|, with round joins.
 /// Shrinking past the middle leaves nothing.
 pub fn offset_polys(p: &Polys, d: f64) -> Polys {
+    offset_polys_join(p, d, crate::document::LineJoin::Round)
+}
+
+/// [`offset_polys`] with a corner shape (miters limited like a stroke's
+/// default limit of 4).
+pub fn offset_polys_join(p: &Polys, d: f64, join: crate::document::LineJoin) -> Polys {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
     if p.is_empty() || d == 0.0 {
@@ -88,8 +94,42 @@ pub fn offset_polys(p: &Polys, d: f64) -> Polys {
     // Shapes in i_overlay's orientation (outer CCW, holes CW).
     let empty: Polys = Vec::new();
     let shapes = p.overlay(&empty, OverlayRule::Subject, IFill::EvenOdd);
-    let style = OutlineStyle::new(d).line_join(LineJoin::Round(0.2));
+    let j = match join {
+        crate::document::LineJoin::Round => LineJoin::Round(0.2),
+        // Sharp down to the angle where the miter reaches 4× the offset.
+        crate::document::LineJoin::Miter => LineJoin::Miter(2.0 * (0.25f64).asin()),
+        crate::document::LineJoin::Bevel => LineJoin::Bevel,
+    };
+    let style = OutlineStyle::new(d).line_join(j);
     flatten_shapes(shapes.outline(&style))
+}
+
+/// The area `p` sweeps when moved by (dx, dy): its Minkowski sum with that
+/// segment (the shape, its moved copy, and every edge's parallelogram).
+pub fn sweep(p: &Polys, dx: f64, dy: f64) -> Polys {
+    if p.is_empty() || dx.hypot(dy) < 1e-9 {
+        return p.clone();
+    }
+    let mut parts: Polys = Vec::new();
+    for c in p {
+        for k in 0..c.len() {
+            let (a, b) = (c[k], c[(k + 1) % c.len()]);
+            let mut q = vec![a, b, [b[0] + dx, b[1] + dy], [a[0] + dx, a[1] + dy]];
+            let ar = geom::poly_area(&q);
+            if ar.abs() < 1e-12 {
+                continue;
+            }
+            // One orientation for all, so overlapping quads add up (non-zero).
+            if ar < 0.0 {
+                q.reverse();
+            }
+            parts.push(q);
+        }
+    }
+    let moved: Polys = p.iter().map(|c| c.iter().map(|q| [q[0] + dx, q[1] + dy]).collect()).collect();
+    let empty: Polys = Vec::new();
+    let quads = flatten_shapes(parts.overlay(&empty, OverlayRule::Subject, IFill::NonZero));
+    op(&op(p, &moved, BoolOp::Union), &quads, BoolOp::Union)
 }
 
 pub fn area(p: &Polys) -> f64 {
@@ -171,6 +211,20 @@ pub fn region_at(regions: &[Region], p: Point) -> Option<usize> {
         }
     }
     best.map(|b| b.0)
+}
+
+/// Union of many areas in one pass (each normalized to i_overlay's
+/// orientation, then all filled non-zero).
+pub fn union_many(parts: &[&Polys]) -> Polys {
+    let empty: Polys = Vec::new();
+    let mut all: Polys = Vec::new();
+    for p in parts.iter().filter(|p| !p.is_empty()) {
+        all.extend(p.overlay(&empty, OverlayRule::Subject, IFill::EvenOdd).into_iter().flatten());
+    }
+    if all.is_empty() {
+        return all;
+    }
+    flatten_shapes(all.overlay(&empty, OverlayRule::Subject, IFill::NonZero))
 }
 
 pub fn union_all(parts: &[&Polys]) -> Polys {

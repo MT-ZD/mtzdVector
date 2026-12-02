@@ -17,7 +17,7 @@ use std::time::Duration;
 use kurbo::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Document, ImageAsset, Paint, Rgba, Shape};
+use crate::document::{Document, ImageAsset, Rgba, Shape};
 use crate::fonts::FontManager;
 use crate::{geom, io, render};
 
@@ -62,11 +62,9 @@ pub fn build_payload(doc: &Document, ids: &[u64]) -> Payload {
     let mut shapes: Vec<Shape> = doc.all_ids().into_iter().filter(|id| ids.contains(id) && !has_ancestor(*id)).filter_map(|id| doc.get(id).cloned()).collect();
     shapes.iter_mut().for_each(|s| s.rev = 0);
     let mut images = BTreeMap::new();
-    for s in &shapes {
-        if let Some(Paint::Image(f)) = &s.fill {
-            if let Some(a) = doc.images.get(&f.image) {
-                images.insert(f.image, a.clone());
-            }
+    for id in shapes.iter().flat_map(|s| s.image_refs()) {
+        if let Some(a) = doc.images.get(&id) {
+            images.insert(id, a.clone());
         }
     }
     Payload { app: "mtzd-vector".into(), version: 1, shapes, images, origin: None }

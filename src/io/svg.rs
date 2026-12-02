@@ -208,7 +208,9 @@ fn wrap_effects(i: usize, item: &Item, bounds: Option<kurbo::Rect>, start: usize
     }
     let mut out = format!("  <g{attrs}>\n");
     let op = if s.opacity < 1.0 { format!(r#" opacity="{}""#, num(s.opacity as f64)) } else { String::new() };
-    for (k, (p, paint)) in item.rings.iter().enumerate() {
+    let n_under = item.rings.list.len() - item.rings.over;
+    let mut ring = |k: usize, out: &mut String| {
+        let (p, paint) = &item.rings.list[k];
         let fill = match paint {
             Paint::Gradient(g) => {
                 let id = format!("ring{i}_{k}");
@@ -222,8 +224,15 @@ fn wrap_effects(i: usize, item: &Item, bounds: Option<kurbo::Rect>, start: usize
             }
         };
         writeln!(out, r#"    <path d="{}" fill="{fill} fill-rule="evenodd"{op}/>"#, path_d(p)).unwrap();
+    };
+    for k in 0..n_under {
+        ring(k, &mut out);
     }
     out.push_str(&inner);
+    // Inside / centred outlines over the shape.
+    for k in n_under..item.rings.list.len() {
+        ring(k, &mut out);
+    }
     out.push_str("  </g>\n");
     body.push_str(&out);
 }

@@ -125,6 +125,7 @@ enum Effect {
     Noise,
     Outline,
     InnerShadow,
+    Extrude,
 }
 
 /// Effects list: drop and inner shadow, layer blur, noise and outline steps, each a
@@ -133,7 +134,7 @@ pub fn effects_section(app: &mut App, ui: &mut Ui) {
     // Groups take effects of their own (around and over their children).
     edit_selection(app, ui, |app, ui, p| {
         let mut add: Option<Effect> = None;
-        let has = [p.shadow.is_some(), p.inner_shadow.is_some(), p.blur > 0.0, p.noise > 0.0, false];
+        let has = [p.shadow.is_some(), p.inner_shadow.is_some(), p.blur > 0.0, p.noise > 0.0, false, p.extrude.is_some()];
         widgets::section_icon(
             ui,
             "effects",
@@ -141,9 +142,9 @@ pub fn effects_section(app: &mut App, ui: &mut Ui) {
             "Effects",
             |ui| {
                 let r = widgets::mini_icon(ui, icon::PLUS, TEXT_DIM);
-                let r = widgets::tip(r, "Add effect: shadow, inner shadow, blur, noise or outline", None);
+                let r = widgets::tip(r, "Add effect: shadow, inner shadow, blur, noise, outline or 3D extrusion", None);
                 egui::Popup::menu(&r).show(|ui| {
-                    for (i, (e, g, name)) in [(Effect::Shadow, icon::DROP, "Drop shadow"), (Effect::InnerShadow, icon::SQUARE_HALF, "Inner shadow"), (Effect::Blur, icon::DROP_HALF_BOTTOM, "Layer blur"), (Effect::Noise, icon::DOTS_NINE, "Noise"), (Effect::Outline, icon::CIRCLES_THREE, "Outline")].into_iter().enumerate() {
+                    for (i, (e, g, name)) in [(Effect::Shadow, icon::DROP, "Drop shadow"), (Effect::InnerShadow, icon::SQUARE_HALF, "Inner shadow"), (Effect::Blur, icon::DROP_HALF_BOTTOM, "Layer blur"), (Effect::Noise, icon::DOTS_NINE, "Noise"), (Effect::Outline, icon::CIRCLES_THREE, "Outline"), (Effect::Extrude, icon::CUBE, "3D extrusion")].into_iter().enumerate() {
                         if ui.add_enabled(!has[i], egui::Button::new(format!("{g}  {name}"))).clicked() {
                             add = Some(e);
                         }
@@ -158,12 +159,15 @@ pub fn effects_section(app: &mut App, ui: &mut Ui) {
             Some(Effect::Shadow) => p.shadow = Some(Shadow::default()),
             Some(Effect::InnerShadow) => p.inner_shadow = Some(Shadow::inner()),
             Some(Effect::Blur) => p.blur = 4.0,
-            Some(Effect::Noise) => p.noise = 0.15,
-            Some(Effect::Outline) => {
-                let palette = ["#FFFFFF", "#1E1E1E", "#FF5A5F", "#3D8BFF", "#FFC233"];
-                let c = crate::document::Rgba::from_hex(palette[p.outlines.len() % palette.len()]).unwrap();
-                p.outlines.push(crate::document::OutlineStep::new(c, 4.0));
+            Some(Effect::Extrude) => {
+                let base = match &p.fill {
+                    Some(crate::document::Paint::Solid(c)) => Some(*c),
+                    _ => None,
+                };
+                p.extrude = Some(crate::document::Extrude::new(base));
             }
+            Some(Effect::Noise) => p.noise = 0.15,
+            Some(Effect::Outline) => add_outline_step(p),
             None => {}
         }
     });
@@ -191,6 +195,7 @@ fn shadow_rows(app: &mut App, ui: &mut Ui, sh: &mut Shadow, key: &str, label: &s
         remove = widgets::tip(widgets::mini_icon(ui, icon::MINUS, TEXT_DIM), "Remove effect", None).clicked();
         super::color::alpha_field(ui, &mut sh.color);
     });
+    super::design::well_clipboard(app, ui, key, super::design::PaintRef::Color(&mut sh.color));
     if open {
         super::design::editor_frame(ui, |ui| {
             super::design::picker(app, ui, &mut sh.color, egui::Id::new(picker_id));
@@ -239,74 +244,194 @@ fn effect_rows(app: &mut App, ui: &mut Ui, p: &mut Shape) {
         p.noise = if remove { 0.0 } else { (n / 100.0).max(0.01) as f32 };
         ui.add_space(4.0);
     }
-    if !p.outlines.is_empty() {
-        let mut add = false;
-        let mut expand = false;
-        let remove_all = effect_title(ui, icon::CIRCLES_THREE, "Outline", |ui| {
-            add = widgets::tip(widgets::mini_icon(ui, icon::PLUS, TEXT_DIM), "Add outline step", None).clicked();
-            expand = widgets::tip(widgets::mini_icon(ui, icon::PATH, TEXT_DIM), "Expand into shapes (bake the rings as paths)", None).clicked();
-        });
-        if expand {
-            app.pending_cmd = Some(crate::commands::Cmd::ExpandOutlines);
-        }
-        let mut remove = None;
-        for (i, step) in p.outlines.iter_mut().enumerate() {
-            let key = format!("outline_{id}_{i}");
-            let paint = step.paint();
-            let label = match &step.gradient {
-                Some(g) if g.kind == crate::document::GradientKind::Radial => "Radial".to_string(),
-                Some(_) => "Linear".to_string(),
-                None => step.color.with_alpha(1.0).to_hex(),
-            };
-            let open = super::design::paint_row(app, ui, &key, super::color::paint_of(Some(&paint)), &label, |ui| {
-                if widgets::tip(widgets::mini_icon(ui, icon::X, TEXT_DIM), "Remove step", None).clicked() {
-                    remove = Some(i);
+    geometry_stack(app, ui, p);
+}
+
+/// New outline step at the bottom of the stack (around everything above it).
+fn add_outline_step(p: &mut Shape) {
+    let palette = ["#FFFFFF", "#1E1E1E", "#FF5A5F", "#3D8BFF", "#FFC233"];
+    let c = crate::document::Rgba::from_hex(palette[p.outlines.len() % palette.len()]).unwrap();
+    let n = p.outlines.len();
+    if let Some(e) = &mut p.extrude {
+        e.after = e.after.min(n);
+    }
+    p.outlines.push(crate::document::OutlineStep::new(c, 4.0));
+}
+
+/// Outline steps and the 3D extrusion: one stack, applied top to bottom
+/// (each wraps the shape with everything above it); drag the handles to
+/// reorder.
+fn geometry_stack(app: &mut App, ui: &mut Ui, p: &mut Shape) {
+    use crate::document::GeoStep;
+    let steps = p.geometry_steps();
+    if steps.is_empty() {
+        return;
+    }
+    let id = p.id;
+    let title = match (p.outlines.is_empty(), p.extrude.is_some()) {
+        (false, true) => "Outline & 3D",
+        (true, _) => "3D extrusion",
+        _ => "Outline",
+    };
+    let mut add = false;
+    let mut expand = false;
+    let remove_all = effect_title(ui, if p.outlines.is_empty() { icon::CUBE } else { icon::CIRCLES_THREE }, title, |ui| {
+        add = widgets::tip(widgets::mini_icon(ui, icon::PLUS, TEXT_DIM), "Add outline step (at the bottom: around everything above it)", None).clicked();
+        expand = widgets::tip(widgets::mini_icon(ui, icon::PATH, TEXT_DIM), "Expand into shapes (bake the rings and extrusion as paths)", None).clicked();
+    });
+    if expand {
+        app.pending_cmd = Some(crate::commands::Cmd::ExpandOutlines);
+    }
+    let drag_id = egui::Id::new(("geo_drag", id));
+    let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
+    let mut rects = Vec::new();
+    let mut remove: Option<GeoStep> = None;
+    for (k, st) in steps.iter().enumerate() {
+        let row = ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let (hr, h) = ui.allocate_exact_size(egui::vec2(12.0, theme::ROW_H + 2.0), egui::Sense::drag());
+            let hot = h.hovered() || dragging == Some(k);
+            ui.painter().text(hr.center(), egui::Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, egui::FontId::proportional(12.0), if hot { theme::TEXT } else { TEXT_DIM });
+            if h.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            widgets::tip(h.clone(), "Drag to reorder: each step wraps everything above it", None);
+            if h.drag_started() {
+                ui.data_mut(|d| d.insert_temp(drag_id, k));
+            }
+            ui.vertical(|ui| match *st {
+                GeoStep::Outline(i) => {
+                    let step = &mut p.outlines[i];
+                    let key = format!("outline_{id}_{i}");
+                    let paint = step.paint();
+                    let open = super::design::paint_row(app, ui, &key, super::color::paint_of(Some(&paint)), "Outline", |ui| {
+                        if widgets::tip(widgets::mini_icon(ui, icon::X, TEXT_DIM), "Remove step", None).clicked() {
+                            remove = Some(*st);
+                        }
+                        widgets::tip(widgets::num_field(ui, icon::LINE_SEGMENT, &mut step.width, Num::px().range(0.0, 1000.0).speed(0.25), 76.0), "Outline width", None);
+                    });
+                    // Position on the edge, and corner shape.
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        use crate::document::{LineJoin, OutlineAlign as A};
+                        widgets::segmented_glyphs(ui, &mut step.join, &[(LineJoin::Bevel, "Bevelled corners"), (LineJoin::Round, "Round corners"), (LineJoin::Miter, "Sharp corners")], super::stroke::GLYPH * egui::vec2(0.7, 1.0), super::stroke::join_glyph);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            widgets::segmented_width(ui, &mut step.align, &[(A::Outside, "Outside"), (A::Center, "Center"), (A::Inside, "Inside")], ui.available_width());
+                        });
+                    });
+                    ui.add_space(2.0);
+                    super::design::well_clipboard(app, ui, &key, super::design::PaintRef::Ring(&mut step.color, &mut step.gradient));
+                    if open {
+                        super::design::editor_frame(ui, |ui| ring_paint(app, ui, &mut step.color, &mut step.gradient, (id, *st)));
+                    }
                 }
-                widgets::tip(widgets::num_field(ui, icon::LINE_SEGMENT, &mut step.width, Num::px().range(0.0, 1000.0).speed(0.25), 76.0), "Outline width", None);
+                GeoStep::Extrude => {
+                    let Some(ex) = &mut p.extrude else { return };
+                    let key = format!("extrude_{id}");
+                    let paint = ex.paint();
+                    let open = super::design::paint_row(app, ui, &key, super::color::paint_of(Some(&paint)), "3D extrusion", |ui| {
+                        if widgets::tip(widgets::mini_icon(ui, icon::X, TEXT_DIM), "Remove extrusion", None).clicked() {
+                            remove = Some(*st);
+                        }
+                    });
+                    super::design::well_clipboard(app, ui, &key, super::design::PaintRef::Ring(&mut ex.color, &mut ex.gradient));
+                    if open {
+                        super::design::editor_frame(ui, |ui| ring_paint(app, ui, &mut ex.color, &mut ex.gradient, (id, *st)));
+                    }
+                    // Depth and direction, or the offset itself.
+                    let fw = ((ui.available_width() - 4.0) / 2.0).max(50.0);
+                    let (mut depth, mut angle) = (ex.len(), ex.dy.atan2(ex.dx).to_degrees());
+                    let (d0, a0) = (depth, angle);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        widgets::tip(widgets::num_field(ui, icon::ARROWS_OUT_LINE_VERTICAL, &mut depth, Num::px().range(0.0, 10000.0).speed(0.25), fw), "Extrusion depth", None);
+                        widgets::tip(widgets::num_field(ui, icon::ANGLE, &mut angle, Num::default().range(-360.0, 360.0).suffix("°").decimals(0), fw), "Extrusion direction (90° = straight down)", None);
+                    });
+                    if depth != d0 || angle != a0 {
+                        let a = angle.to_radians();
+                        ex.dx = depth * a.cos();
+                        ex.dy = depth * a.sin();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        widgets::num_field(ui, "X", &mut ex.dx, Num::px().range(-10000.0, 10000.0).speed(0.25), fw);
+                        widgets::num_field(ui, "Y", &mut ex.dy, Num::px().range(-10000.0, 10000.0).speed(0.25), fw);
+                    });
+                    ui.add_space(4.0);
+                }
             });
-            if open {
-                super::design::editor_frame(ui, |ui| outline_paint(app, ui, step, i));
+        });
+        rects.push(row.response.rect);
+    }
+    // Dragging a handle: a line where the step would land; drop to move it.
+    if let Some(from) = dragging {
+        let y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
+        let slot = y.map(|y| rects.iter().filter(|r| r.center().y < y).count());
+        if let (Some(t), Some(first)) = (slot, rects.first())
+            && t != from
+            && t != from + 1
+        {
+            let ly = if t == rects.len() { rects[t - 1].bottom() + 1.0 } else { rects[t].top() - 1.0 };
+            ui.painter().hline(first.x_range(), ly, egui::Stroke::new(2.0, theme::ACCENT));
+        }
+        if ui.input(|i| i.pointer.any_released()) {
+            ui.data_mut(|d| d.remove::<usize>(drag_id));
+            if let Some(t) = slot.filter(|t| *t != from && *t != from + 1) {
+                let mut order = steps.clone();
+                let st = order.remove(from);
+                order.insert(if t > from { t - 1 } else { t }, st);
+                p.set_geometry_order(&order);
             }
         }
-        if let Some(i) = remove {
-            p.outlines.remove(i);
+    }
+    match remove {
+        Some(GeoStep::Extrude) => p.extrude = None,
+        Some(st) => {
+            let order: Vec<GeoStep> = steps.iter().copied().filter(|s| *s != st).collect();
+            p.set_geometry_order(&order);
         }
-        if add {
-            let palette = ["#FFFFFF", "#1E1E1E", "#FF5A5F", "#3D8BFF", "#FFC233"];
-            let c = crate::document::Rgba::from_hex(palette[p.outlines.len() % palette.len()]).unwrap();
-            p.outlines.push(crate::document::OutlineStep::new(c, 4.0));
-        }
-        if remove_all {
-            p.outlines.clear();
-        }
+        None => {}
+    }
+    if add {
+        add_outline_step(p);
+    }
+    if remove_all {
+        p.outlines.clear();
+        p.extrude = None;
     }
 }
 
-/// Paint editor of one outline step: solid colour or gradient.
-fn outline_paint(app: &mut App, ui: &mut Ui, step: &mut crate::document::OutlineStep, i: usize) {
+/// Paint editor of an outline step or the extrusion: solid colour or gradient.
+/// `target`: the shape and its stack step (the on-canvas gradient handles
+/// follow the open editor).
+fn ring_paint(app: &mut App, ui: &mut Ui, color: &mut crate::document::Rgba, gradient: &mut Option<crate::document::Gradient>, target: (u64, crate::document::GeoStep)) {
+    let salt = target;
     use crate::document::{Gradient, GradientKind};
-    let mut grad = step.gradient.is_some();
+    let mut grad = gradient.is_some();
     let before = grad;
     widgets::segmented_width(ui, &mut grad, &[(false, "Solid"), (true, "Gradient")], ui.available_width());
     if grad != before {
-        step.gradient = if grad {
+        *gradient = if grad {
             app.ui.gradient_stop = 0;
-            Some(Gradient::new(GradientKind::Linear, step.color.with_alpha(1.0), step.color.with_alpha(0.0)))
+            Some(Gradient::new(GradientKind::Linear, color.with_alpha(1.0), color.with_alpha(0.0)))
         } else {
             None
         };
     }
     ui.add_space(6.0);
-    match &mut step.gradient {
+    match gradient {
         Some(g) => {
-            ui.push_id(("outline_grad", i), |ui| super::gradient::editor(app, ui, g));
+            // Handles on the canvas for this gradient.
+            app.ui.gradient_edit = Some(target.0);
+            app.ui.gradient_ring = Some(target.1);
+            ui.push_id(("ring_grad", salt), |ui| super::gradient::editor(app, ui, g));
             // The solid colour follows the first stop (used when switching back).
             if let Some(st) = g.stops.first() {
-                step.color = st.color;
+                *color = st.color;
             }
         }
         None => {
-            super::design::picker(app, ui, &mut step.color, egui::Id::new(("outline_picker", i)));
+            super::design::picker(app, ui, color, egui::Id::new(("ring_picker", salt)));
         }
     }
 }

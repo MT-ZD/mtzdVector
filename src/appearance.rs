@@ -20,6 +20,7 @@ fn plain(s: &Shape) -> Shape {
     c.blur = 0.0;
     c.noise = 0.0;
     c.outlines.clear();
+    c.extrude = None;
     c.mask = None;
     c.blend = BlendMode::Normal;
     c.opacity = 1.0;
@@ -59,6 +60,7 @@ pub fn expand(s: &Shape) -> Option<Shape> {
     g.blur = s.blur;
     g.noise = s.noise;
     g.outlines = s.outlines.clone();
+    g.extrude = s.extrude.clone();
     g.mask = s.mask.clone();
     g.blend = s.blend;
     g.visible = s.visible;

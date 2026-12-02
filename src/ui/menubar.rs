@@ -48,7 +48,7 @@ pub fn submenu(ui: &mut Ui, glyph: &str, label: &str, add: impl FnOnce(&mut Ui))
 pub const ARRANGE: [Cmd; 4] = [Cmd::BringToFront, Cmd::BringForward, Cmd::SendBackward, Cmd::SendToBack];
 pub const ALIGN: [Cmd; 6] = [Cmd::AlignLeft, Cmd::AlignHCenter, Cmd::AlignRight, Cmd::AlignTop, Cmd::AlignVCenter, Cmd::AlignBottom];
 pub const BOOLEAN: [Cmd; 4] = [Cmd::Union, Cmd::Subtract, Cmd::Intersect, Cmd::Exclude];
-pub const PATH: [Cmd; 9] = [Cmd::NodesSmooth, Cmd::NodesSharp, Cmd::DeleteNodes, Cmd::ToggleClosed, Cmd::BreakAtNode, Cmd::JoinNodes, Cmd::ReversePath, Cmd::SimplifyPath, Cmd::OffsetPath];
+pub const PATH: [Cmd; 10] = [Cmd::NodesSmooth, Cmd::NodesSharp, Cmd::NodesCusp, Cmd::DeleteNodes, Cmd::ToggleClosed, Cmd::BreakAtNode, Cmd::JoinNodes, Cmd::ReversePath, Cmd::SimplifyPath, Cmd::OffsetPath];
 
 pub fn align_menu(ui: &mut Ui, app: &mut App) {
     cmd_items(ui, app, &ALIGN[..3]);

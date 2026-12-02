@@ -94,9 +94,13 @@ pub fn fill_section(app: &mut App, ui: &mut Ui) {
                     if del {
                         remove = Some(k);
                     }
+                    if design::well_clipboard(app, ui, &key, design::PaintRef::Paint(fill)) && k == 0 {
+                        p.fill_key = None;
+                    }
                     if open {
-                        if k == 0 && matches!(fill, Paint::Gradient(_)) && app.ui.gradient_edit.is_none() {
+                        if k == 0 && matches!(slot, Some(Paint::Gradient(_))) && app.ui.gradient_edit.is_none() {
                             app.ui.gradient_edit = app.selection.first().copied();
+                            app.ui.gradient_ring = None;
                         }
                         let fill_key = if k == 0 { Some(&mut p.fill_key) } else { None };
                         design::editor_frame(ui, |ui| paint_body(app, ui, &mut slot, fill_key, k, &mut pick));
@@ -145,6 +149,7 @@ pub fn background_section(app: &mut App, ui: &mut Ui) {
                 c.a = if clear { 1.0 } else { 0.0 };
             }
         });
+        design::well_clipboard(app, ui, "background", design::PaintRef::Color(&mut c));
         if open {
             design::editor_frame(ui, |ui| {
                 design::picker(app, ui, &mut c, egui::Id::new("bg_picker"));
@@ -204,6 +209,7 @@ fn paint_body(app: &mut App, ui: &mut Ui, slot: &mut Option<Paint>, key: Option<
             let pressed = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| area.contains(p)).unwrap_or(false));
             if k == 0 && (pressed || kind != before) {
                 app.ui.gradient_edit = app.selection.first().copied();
+                app.ui.gradient_ring = None;
             }
         }
         Some(Paint::Image(f)) => {

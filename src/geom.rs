@@ -726,7 +726,41 @@ fn fit_run(pts: &[Point], t1: Vec2, t2: Vec2, out: &mut BezPath, tol: f64) {
         out.line_to(b);
         return;
     }
-    fit_cubic(pts, t1, t2, tol, out, 0);
+    // Long edges (much longer than their neighbours: a straight side next
+    // to flattened curves) stay lines; the curves either side meet them
+    // tangentially. A flattened edge is within the flattening tolerance.
+    let seg_len = |i: usize| (pts[i + 1] - pts[i]).hypot();
+    let long = |i: usize| {
+        let l = seg_len(i);
+        let prev = if i > 0 { seg_len(i - 1) } else { 0.0 };
+        let next = if i + 2 < n { seg_len(i + 1) } else { 0.0 };
+        l > 8.0 && l > 4.0 * prev.max(next)
+    };
+    if let Some(i) = (0..n - 1).find(|&i| long(i)) {
+        let dir = (pts[i + 1] - pts[i]).normalize();
+        if i > 0 {
+            fit_run(&pts[..=i], t1, -dir, out, tol);
+        }
+        out.line_to(pts[i + 1]);
+        if i + 2 < n {
+            fit_run(&pts[i + 1..], dir, t2, out, tol);
+        }
+        return;
+    }
+    // The fit is only checked at the points, so resample long edges (a
+    // straight side flattens to its two ends): otherwise a cubic spanning a
+    // rounded corner and a long side bows away from the side unnoticed.
+    let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).hypot()).sum();
+    let step = (total / 20_000.0).max(2.0);
+    let mut dense: Vec<Point> = Vec::with_capacity(n);
+    dense.push(pts[0]);
+    for w in pts.windows(2) {
+        let k = ((w[1] - w[0]).hypot() / step).ceil().max(1.0) as usize;
+        for j in 1..=k {
+            dense.push(w[0].lerp(w[1], j as f64 / k as f64));
+        }
+    }
+    fit_cubic(&dense, t1, t2, tol, out, 0);
 }
 
 fn chord_params(pts: &[Point]) -> Vec<f64> {

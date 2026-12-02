@@ -32,11 +32,11 @@ fn opaque(c: egui::Color32) -> egui::Color32 {
 }
 
 /// Segment size of the join / cap pickers.
-const GLYPH: egui::Vec2 = egui::vec2(40.0, 22.0);
+pub(super) const GLYPH: egui::Vec2 = egui::vec2(40.0, 22.0);
 
 /// A thick corner showing the join's outer shape, with the path's centre
 /// line drawn through it.
-fn join_glyph(p: &egui::Painter, r: egui::Rect, j: LineJoin, c: egui::Color32) {
+pub(super) fn join_glyph(p: &egui::Painter, r: egui::Rect, j: LineJoin, c: egui::Color32) {
     let hw = 4.5;
     let (x0, y0) = (r.center().x - 4.0, r.center().y - 2.0);
     let (x1, y1) = (r.right() + 1.0, r.bottom() + 1.0);
@@ -181,6 +181,9 @@ pub fn stroke_section(app: &mut App, ui: &mut Ui) {
                         design::paint_row(app, ui, "stroke", WellPaint::Solid(st.color), &hex, |ui| super::color::alpha_field(ui, &mut st.color))
                     })
                     .inner;
+                if design::well_clipboard(app, ui, "stroke", design::PaintRef::Color(&mut st.color)) {
+                    p.stroke_key = None;
+                }
                 if open {
                     design::editor_frame(ui, |ui| {
                         design::picker_linked(app, ui, &mut st.color, Some(&mut p.stroke_key), egui::Id::new("stroke_picker"), Some(("Pick the stroke colour from the canvas", &mut pick)));
@@ -242,6 +245,7 @@ fn extra_strokes(app: &mut App, ui: &mut Ui, strokes: &mut Vec<DStroke>) {
         if del {
             remove = Some(k);
         }
+        design::well_clipboard(app, ui, &key, design::PaintRef::Color(&mut st.color));
         if open {
             design::editor_frame(ui, |ui| {
                 widgets::segmented_width(ui, &mut st.align, &[(StrokeAlign::Inside, "Inside"), (StrokeAlign::Center, "Center"), (StrokeAlign::Outside, "Outside")], ui.available_width());
