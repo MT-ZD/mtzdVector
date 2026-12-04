@@ -36,10 +36,15 @@ impl App {
                     self.node_sel.clear();
                 }
                 Some(_) => {}
-                None => {
-                    self.selection.clear();
-                    self.node_sel.clear();
-                }
+                // Empty space on an artboard: the artboard (copy, duplicate…).
+                None => match self.doc.artboard_at(doc).map(|a| a.id) {
+                    Some(id) => self.activate_artboard(id, true),
+                    None => {
+                        self.selection.clear();
+                        self.node_sel.clear();
+                        self.artboard_selected = false;
+                    }
+                },
             }
             if self.tool.is_text() {
                 self.finish_text_edit();
@@ -86,6 +91,17 @@ fn contents(app: &mut App, ui: &mut Ui) {
         header(ui, "Nodes");
         cmd_items(ui, app, &menubar::PATH);
         ui.separator();
+    }
+    if !has && app.artboard_selected {
+        header(ui, &app.active().name.clone());
+        cmd_items(ui, app, &[Cmd::Copy, Cmd::CopySvg, Cmd::CopyPng, Cmd::Paste, Cmd::PasteHere]);
+        ui.separator();
+        cmd_item(ui, app, Cmd::SelectAll);
+        ui.separator();
+        cmd_items(ui, app, &[Cmd::DuplicateArtboard, Cmd::DeleteArtboard]);
+        ui.separator();
+        cmd_items(ui, app, &[Cmd::ZoomArtboard, Cmd::ZoomFit, Cmd::ArtboardSettings]);
+        return;
     }
     if !has {
         cmd_items(ui, app, &[Cmd::Paste, Cmd::PasteHere]);

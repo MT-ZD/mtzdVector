@@ -36,7 +36,19 @@ pub struct Item<'a> {
     pub text: Option<crate::text::TextLayout>,
     /// Luminance / alpha mask: the mask shape's own items, mode, inverted.
     pub mask: Option<(Vec<Item<'a>>, crate::document::MaskMode, bool)>,
+    /// The plain groups (no effects) it sits in, outermost first. Their
+    /// members are flattened into the list; SVG keeps them as `<g>`.
+    pub groups: Groups,
 }
+
+/// A group the item sits in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupTag {
+    pub id: u64,
+    pub name: String,
+}
+
+pub type Groups = std::sync::Arc<[GroupTag]>;
 
 /// Export items of a shape's mask.
 fn mask_items<'a>(s: &Shape, doc: &Document, fonts: &mut FontManager) -> Option<(Vec<Item<'a>>, crate::document::MaskMode, bool)> {
@@ -44,7 +56,7 @@ fn mask_items<'a>(s: &Shape, doc: &Document, fonts: &mut FontManager) -> Option<
     let mut items = Vec::new();
     let mut ms = m.shape.clone();
     ms.visible = true;
-    push_item(std::borrow::Cow::Owned(ms), 1.0, doc, fonts, false, &mut items);
+    push_item(std::borrow::Cow::Owned(ms), 1.0, doc, fonts, false, &Groups::from([]), &mut items);
     Some((items, m.mode, m.invert))
 }
 
@@ -58,7 +70,7 @@ pub fn prepare<'a>(doc: &'a Document, fonts: &mut FontManager) -> Vec<Item<'a>> 
 pub fn prepare_with<'a>(doc: &'a Document, fonts: &mut FontManager, real_text: bool) -> Vec<Item<'a>> {
     let mut out = Vec::new();
     for s in doc.shapes() {
-        push_item(std::borrow::Cow::Borrowed(s), 1.0, doc, fonts, real_text, &mut out);
+        push_item(std::borrow::Cow::Borrowed(s), 1.0, doc, fonts, real_text, &Groups::from([]), &mut out);
     }
     out
 }
@@ -68,14 +80,14 @@ fn real_text_ok(s: &Shape, t: &crate::text::TextLayout) -> bool {
 }
 
 /// Export items for a shape; groups expand to their visible children.
-fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fonts: &mut FontManager, real_text: bool, out: &mut Vec<Item<'a>>) {
+fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fonts: &mut FontManager, real_text: bool, groups: &Groups, out: &mut Vec<Item<'a>>) {
     if !s.visible {
         return;
     }
     // Several fills / strokes: one plain shape per paint.
     if crate::appearance::needs_expand(&s) {
         if let Some(g) = crate::appearance::expand(&s) {
-            push_item(std::borrow::Cow::Owned(g), alpha, doc, fonts, real_text, out);
+            push_item(std::borrow::Cow::Owned(g), alpha, doc, fonts, real_text, groups, out);
             return;
         }
     }
@@ -83,15 +95,18 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
         let a = alpha * s.opacity;
         let fx = render::group_fx(&s);
         let at = out.len();
+        // A plain group joins its members' chain; one with effects is its
+        // own item (see `span`).
+        let inner: Groups = if fx { groups.clone() } else { groups.iter().cloned().chain([GroupTag { id: s.id, name: s.name.clone() }]).collect() };
         if fx {
             let mut g = s.clone().into_owned();
             g.opacity = a;
             let rings = if !g.has_rings() { Default::default() } else { render::outline_rings(&g, &BezPath::new(), fonts) };
             let mask = mask_items(&g, doc, fonts);
-            out.push(Item { shape: std::borrow::Cow::Owned(g), path: BezPath::new(), clip: None, rings, span: 0, text: None, mask });
+            out.push(Item { shape: std::borrow::Cow::Owned(g), path: BezPath::new(), clip: None, rings, span: 0, text: None, mask, groups: groups.clone() });
         }
         for c in children {
-            push_item(std::borrow::Cow::Owned(c.clone()), a, doc, fonts, real_text, out);
+            push_item(std::borrow::Cow::Owned(c.clone()), a, doc, fonts, real_text, &inner, out);
         }
         if fx {
             let mut path = BezPath::new();
@@ -116,7 +131,7 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
     // `path` holds every glyph, whatever its colour.
     if text.as_ref().is_some_and(|t| real_text && real_text_ok(&s, t)) {
         let mask = mask_items(&s, doc, fonts);
-        out.push(Item { shape: s, path, clip, rings, span: 0, text, mask });
+        out.push(Item { shape: s, path, clip, rings, span: 0, text, mask, groups: groups.clone() });
         return;
     }
     match text.filter(|t| !t.colored.is_empty()) {
@@ -127,7 +142,7 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
             let main = s.transform * t.path.clone();
             let base = s.clone().into_owned();
             let mask = mask_items(&s, doc, fonts);
-            out.push(Item { shape: s, path: main, clip: clip.clone(), rings, span: 0, text: None, mask });
+            out.push(Item { shape: s, path: main, clip: clip.clone(), rings, span: 0, text: None, mask, groups: groups.clone() });
             for (p, c) in pieces {
                 let mut piece = base.clone();
                 piece.fill = Some(crate::document::Paint::Solid(c));
@@ -135,12 +150,12 @@ fn push_item<'a>(s: std::borrow::Cow<'a, Shape>, alpha: f32, doc: &Document, fon
                 piece.outlines.clear();
                 piece.extrude = None;
                 let mask = mask_items(&piece, doc, fonts);
-                out.push(Item { shape: std::borrow::Cow::Owned(piece), path: p, clip: clip.clone(), rings: Default::default(), span: 0, text: None, mask });
+                out.push(Item { shape: std::borrow::Cow::Owned(piece), path: p, clip: clip.clone(), rings: Default::default(), span: 0, text: None, mask, groups: groups.clone() });
             }
         }
         None => {
             let mask = mask_items(&s, doc, fonts);
-            out.push(Item { shape: s, path, clip, rings, span: 0, text: None, mask });
+            out.push(Item { shape: s, path, clip, rings, span: 0, text: None, mask, groups: groups.clone() });
         }
     }
 }

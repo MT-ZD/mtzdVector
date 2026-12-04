@@ -156,7 +156,7 @@ fn update(app: &mut App, ctx: &egui::Context) {
     for r in replies {
         match r {
             Reply::Page { id, image, geometry } if id == p.next_id => {
-                p.texture = Some(ctx.load_texture("export_preview", image, TextureOptions::LINEAR));
+                p.texture = Some(crate::render::load_texture(ctx, "export_preview", image, TextureOptions::LINEAR));
                 p.geometry = geometry;
                 p.page_ready = true;
             }

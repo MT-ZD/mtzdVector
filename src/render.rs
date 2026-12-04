@@ -1072,6 +1072,28 @@ fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, horizont
     }
 }
 
+/// Upload a texture, scaled down to fit the GPU's largest texture side
+/// (egui panics on bigger ones; images can be any size).
+pub fn load_texture(ctx: &egui::Context, name: impl Into<String>, img: egui::ColorImage, opts: egui::TextureOptions) -> TextureHandle {
+    let max = ctx.input(|i| i.max_texture_side).max(1);
+    ctx.load_texture(name, fit_texture(img, max), opts)
+}
+
+/// `img` scaled down (keeping its aspect) so neither side exceeds `max`.
+pub fn fit_texture(img: egui::ColorImage, max: usize) -> egui::ColorImage {
+    let [w, h] = img.size;
+    if w <= max && h <= max {
+        return img;
+    }
+    let k = max as f64 / w.max(h) as f64;
+    let (nw, nh) = (((w as f64 * k).round() as u32).clamp(1, max as u32), ((h as f64 * k).round() as u32).clamp(1, max as u32));
+    // Premultiplied pixels average correctly.
+    let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let Some(src) = image::RgbaImage::from_raw(w as u32, h as u32, raw) else { return img };
+    let out = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
+    egui::ColorImage::from_rgba_premultiplied([nw as usize, nh as usize], out.as_raw())
+}
+
 pub fn zoom_bucket(zoom: f32) -> i32 {
     zoom.max(1e-4).log2().floor() as i32
 }
@@ -1398,7 +1420,7 @@ impl GeoCache {
                 let g = fills.chain(shape.ring_gradients().cloned()).find(|g| g.ramp_key() == rk)?;
                 let g = &g;
                 let img = ramp_image(g);
-                let handle = ctx.load_texture(format!("grad-{:x}", g.ramp_key()), img, egui::TextureOptions::LINEAR);
+                let handle = load_texture(ctx, format!("grad-{:x}", g.ramp_key()), img, egui::TextureOptions::LINEAR);
                 let id = handle.id();
                 self.textures.insert(key, handle);
                 return Some(id);
@@ -1423,7 +1445,7 @@ impl GeoCache {
             wrap_mode: if tiled { egui::TextureWrapMode::Repeat } else { egui::TextureWrapMode::ClampToEdge },
             ..egui::TextureOptions::LINEAR
         };
-        let handle = ctx.load_texture(format!("img-{image}-{tiled}"), img, opts);
+        let handle = load_texture(ctx, format!("img-{image}-{tiled}"), img, opts);
         let id = handle.id();
         self.textures.insert(key, handle);
         Some(id)
@@ -1458,7 +1480,7 @@ impl GeoCache {
         gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
         let pixels: Vec<Color32> = mask.iter().map(|a| Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0) as u8)).collect();
         let img = egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels };
-        let tex = ctx.load_texture(format!("shadow-{}", shape.id), img, egui::TextureOptions::LINEAR);
+        let tex = load_texture(ctx, format!("shadow-{}", shape.id), img, egui::TextureOptions::LINEAR);
         let id = tex.id();
         self.shadows.insert(shape.id, ShadowTex { rev: shape.rev, bucket, rect, tex: Some(tex) });
         Some((id, rect))
@@ -1479,7 +1501,9 @@ impl GeoCache {
                     mesh.vertices.push(Vertex { pos: p, uv: egui::epaint::WHITE_UV, color });
                 }
                 mesh.indices = m.indices.clone();
-                painter.add(mesh);
+                if !mesh.indices.is_empty() {
+                    painter.add(mesh);
+                }
             }
             return;
         }
@@ -1538,7 +1562,7 @@ impl GeoCache {
             let k = inner_shadow_mask(&cover, w, h, scale, sh);
             let pixels: Vec<Color32> = k.iter().map(|a| Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0).round() as u8)).collect();
             let img = egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels };
-            let tex = ctx.load_texture(format!("inner-{}", shape.id), img, egui::TextureOptions::LINEAR);
+            let tex = load_texture(ctx, format!("inner-{}", shape.id), img, egui::TextureOptions::LINEAR);
             self.inner.insert(shape.id, InnerTex { rev: shape.rev, bucket, rect, tex, verts, indices });
         }
         self.inner.get(&shape.id)
@@ -1562,7 +1586,9 @@ impl GeoCache {
             })
             .collect();
         mesh.indices = t.indices.clone();
-        painter.add(mesh);
+        if !mesh.indices.is_empty() {
+            painter.add(mesh);
+        }
     }
 
     pub fn prune(&mut self, doc: &Document) {
@@ -1679,6 +1705,11 @@ impl GeoCache {
             return;
         }
         let add = |mut m: Mesh| {
+            // Degenerate geometry tessellates to vertices without triangles;
+            // wgpu panics on such a mesh when it gets a draw call of its own.
+            if m.indices.is_empty() {
+                return;
+            }
             if alpha < 1.0 {
                 for v in &mut m.vertices {
                     v.color = v.color.gamma_multiply(alpha);
@@ -1770,6 +1801,11 @@ impl GeoCache {
     fn paint_group_fx(&mut self, painter: &egui::Painter, shape: &Shape, doc: &Document, fonts: &mut FontManager, view: &View, hidden: Option<u64>, bucket: i32, alpha: f32) {
         let ShapeKind::Group { children } = &shape.kind else { return };
         let add = |mut m: Mesh| {
+            // Degenerate geometry tessellates to vertices without triangles;
+            // wgpu panics on such a mesh when it gets a draw call of its own.
+            if m.indices.is_empty() {
+                return;
+            }
             if alpha < 1.0 {
                 for v in &mut m.vertices {
                     v.color = v.color.gamma_multiply(alpha);
@@ -1862,7 +1898,7 @@ impl GeoCache {
             .collect();
         let img = egui::ColorImage { size: [n, n], source_size: egui::vec2(n as f32, n as f32), pixels };
         let opts = egui::TextureOptions { wrap_mode: egui::TextureWrapMode::Repeat, ..egui::TextureOptions::NEAREST };
-        let t = ctx.load_texture("noise", img, opts);
+        let t = load_texture(ctx, "noise", img, opts);
         let id = t.id();
         self.noise = Some(t);
         id
@@ -1908,7 +1944,7 @@ impl GeoCache {
         let px = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let pixels = (0..w * h).map(|i| Color32::from_rgba_premultiplied(px(planes[0][i]), px(planes[1][i]), px(planes[2][i]), px(planes[3][i]))).collect();
         let img = egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels };
-        let tex = ctx.load_texture(format!("blur-{}", shape.id), img, egui::TextureOptions::LINEAR);
+        let tex = load_texture(ctx, format!("blur-{}", shape.id), img, egui::TextureOptions::LINEAR);
         let id = tex.id();
         self.blurs.insert(shape.id, ShadowTex { rev: shape.rev, bucket, rect, tex: Some(tex) });
         Some((id, rect))
@@ -2104,7 +2140,9 @@ pub fn paint_raw_mesh(painter: &egui::Painter, verts: &[[f32; 2]], indices: &[u3
         });
     }
     mesh.indices = indices.to_vec();
-    painter.add(mesh);
+    if !mesh.indices.is_empty() {
+        painter.add(mesh);
+    }
 }
 
 /// Stroke a document-space path as a thin screen-space outline.

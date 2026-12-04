@@ -798,6 +798,10 @@ impl App {
     /// Copy the selection: lossless JSON + SVG + text on the system
     /// clipboard (falls back to egui's text clipboard).
     pub fn copy(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.copy_artboard_target() {
+            self.copy_artboard(id, ctx);
+            return;
+        }
         if self.selection.is_empty() {
             return;
         }
@@ -819,14 +823,44 @@ impl App {
         self.notify(format!("Copied {n} object{}", if n == 1 { "" } else { "s" }));
     }
 
+    /// Copy an artboard with its artwork (pastes as a new artboard; SVG of
+    /// the whole artboard for other apps).
+    fn copy_artboard(&mut self, id: u64, ctx: &egui::Context) {
+        let Some(payload) = self.artboard_payload(id) else { return };
+        let name = payload.artboard.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+        let svg = self.artboard_svg(id);
+        let json = clipboard::payload_to_json(&payload);
+        self.clipboard = Some(payload);
+        self.clipboard_svg = svg.clone();
+        let rich = self.platform.clipboard.copy(vec![
+            (clipboard::MIME_INTERNAL, json),
+            (clipboard::MIME_SVG, svg.clone().into_bytes()),
+            ("text/plain", svg.clone().into_bytes()),
+        ]);
+        if rich.is_err() {
+            ctx.copy_text(svg);
+        }
+        self.notify(format!("Copied artboard “{name}”"));
+    }
+
+    /// Artboard `id` (background included) as SVG markup.
+    fn artboard_svg(&mut self, id: u64) -> String {
+        let page = crate::io::export::artboard_page(&self.doc, id, &mut self.fonts);
+        crate::io::svg::export(&page, &mut self.fonts)
+    }
+
     /// Copy only the SVG markup (for pasting into code editors, browsers…).
     pub fn copy_svg_only(&mut self, ctx: &egui::Context) {
-        if self.selection.is_empty() {
-            return;
-        }
-        let mut payload = clipboard::build_payload(&self.doc, &self.selection);
-        payload.origin = self.selection_bounds().and_then(|b| self.doc.artboard_for(b)).map(|a| (a.x, a.y));
-        let svg = clipboard::payload_svg(&payload, &mut self.fonts);
+        let svg = if let Some(id) = self.copy_artboard_target() {
+            self.artboard_svg(id)
+        } else {
+            if self.selection.is_empty() {
+                return;
+            }
+            let mut payload = clipboard::build_payload(&self.doc, &self.selection);
+            payload.origin = self.selection_bounds().and_then(|b| self.doc.artboard_for(b)).map(|a| (a.x, a.y));
+            clipboard::payload_svg(&payload, &mut self.fonts)
+        };
         let rich = self.platform.clipboard.copy(vec![
             (clipboard::MIME_SVG, svg.clone().into_bytes()),
             ("text/plain", svg.clone().into_bytes()),
@@ -853,8 +887,12 @@ impl App {
 
     /// The selection rendered at `scale` (at most `max_px` a side): PNG
     /// bytes, size and straight RGBA.
+    /// (A selected artboard with no shapes selected: the whole artboard.)
     pub fn selection_png(&mut self, scale: f64, max_px: f64) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
-        let doc = crate::io::export::selection_document(&self.doc, &self.selection, &mut self.fonts, false).ok_or("nothing visible selected")?;
+        let doc = match self.copy_artboard_target() {
+            Some(id) => crate::io::export::artboard_page(&self.doc, id, &mut self.fonts),
+            None => crate::io::export::selection_document(&self.doc, &self.selection, &mut self.fonts, false).ok_or("nothing visible selected")?,
+        };
         let a = doc.primary();
         let scale = scale.min(max_px / a.w.max(a.h).max(1.0));
         let img = crate::io::export::rasterize(&doc, &mut self.fonts, scale)?;
@@ -909,6 +947,15 @@ impl App {
     pub fn paste_content(&mut self, content: clipboard::ClipContent, at: Option<Point>) {
         use clipboard::ClipContent;
         let ids = match content {
+            ClipContent::Internal(p) if p.artboard.is_some() => {
+                let src = p.artboard.clone().unwrap();
+                self.checkpoint("");
+                self.paste_artboard(&p, &src, at);
+                self.set_tool(Tool::Select);
+                self.dirty = true;
+                self.notify(format!("Pasted artboard “{}”", src.name));
+                return;
+            }
             ClipContent::Internal(p) => {
                 if p.is_empty() {
                     return;

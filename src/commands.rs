@@ -617,7 +617,8 @@ impl Cmd {
             ClearGuides => !app.doc.guides.is_empty(),
             PlayPause => app.doc.animation.is_some(),
             Redo => app.history.can_redo(),
-            Cut | Copy | CopySvg | CopyPng | CopyStyle | Duplicate | ConvertToCurves | FlipH | FlipV | ToggleHidden | ToggleLocked
+            Copy | CopySvg | CopyPng => has || app.copy_artboard_target().is_some(),
+            Cut | CopyStyle | Duplicate | ConvertToCurves | FlipH | FlipV | ToggleHidden | ToggleLocked
             | BringToFront | BringForward | SendBackward | SendToBack | AlignLeft | AlignHCenter | AlignRight | AlignTop | AlignVCenter
             | AlignBottom | ZoomSelection | DeselectAll | AgentMention => has,
             Delete => has || app.pen.is_some() || (app.artboard_selected && app.doc.artboards.len() > 1) || (app.tool == crate::app::Tool::Node && !app.node_sel.is_empty()),

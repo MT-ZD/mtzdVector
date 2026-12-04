@@ -133,6 +133,48 @@ impl App {
         list.into_iter().filter(|s| self.member_of(s) == Some(id)).collect()
     }
 
+    /// The artboard the copy commands act on: the selected one when no
+    /// shapes are selected.
+    pub fn copy_artboard_target(&self) -> Option<u64> {
+        (self.selection.is_empty() && self.artboard_selected).then(|| self.active().id).filter(|id| self.doc.artboard(*id).is_some())
+    }
+
+    /// Artboard `id` with its artwork, for the clipboard.
+    pub fn artboard_payload(&mut self, id: u64) -> Option<crate::platform::clipboard::Payload> {
+        let a = self.doc.artboard(id)?.clone();
+        let ids: Vec<u64> = self.shapes_in(id).iter().map(|s| s.id).collect();
+        let mut p = crate::platform::clipboard::build_payload(&self.doc, &ids);
+        p.origin = Some((a.x, a.y));
+        p.artboard = Some(a);
+        Some(p)
+    }
+
+    /// Paste a copied artboard as a new one, beside the others (or centred
+    /// on `at`), with its artwork. Returns the new shapes.
+    pub fn paste_artboard(&mut self, p: &crate::platform::clipboard::Payload, src: &Artboard, at: Option<Point>) -> Vec<u64> {
+        let pos = at.map(|c| Point::new(c.x - src.w / 2.0, c.y - src.h / 2.0)).unwrap_or_else(|| self.free_spot(src));
+        let id = self.doc.add_artboard(Rect::from_origin_size(pos, (src.w, src.h)), Some(format!("{} copy", src.name)));
+        if let Some(a) = self.doc.artboard_mut(id) {
+            a.background = src.background;
+            a.clip = src.clip;
+            a.exports = src.exports.clone();
+        }
+        let ids = self.insert_payload(p);
+        self.translate_ids(&ids, kurbo::Vec2::new(pos.x - src.x, pos.y - src.y));
+        for i in &ids {
+            if let Some(s) = self.doc.get_mut(*i)
+                && s.home.is_some()
+            {
+                s.home = Some(id);
+            }
+        }
+        self.activate_artboard(id, true);
+        if at.is_none() {
+            self.zoom_to_artboard(id);
+        }
+        ids
+    }
+
     /// Room to the right of every artboard, aligned with the top of `like`.
     fn free_spot(&self, like: &Artboard) -> Point {
         Point::new(self.doc.bounds().x1 + GAP, like.y)

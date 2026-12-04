@@ -401,6 +401,49 @@ fn stroke_options_geometry() {
 }
 
 #[test]
+fn svg_export_keeps_groups() {
+    let mut f = fonts();
+    let sq = |name: &str, x: f64| {
+        let mut s = Shape::new(ShapeKind::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] });
+        s.transform = Affine::translate((x, 10.0));
+        s.fill = Some(Paint::Solid(Rgba::from_hex("#FF0000").unwrap()));
+        s.name = name.into();
+        s
+    };
+    let group = |name: &str, children: Vec<Shape>| {
+        let mut g = Shape::new(ShapeKind::Group { children });
+        g.name = name.into();
+        g
+    };
+    // Plain groups nested, one inside a group with a shadow, and a group
+    // with a shadow inside a plain one.
+    let mut fx = group("Shadowed", vec![group("Inner", vec![sq("c", 40.0), sq("d", 55.0)]), sq("e", 70.0)]);
+    fx.shadow = Some(Shadow { color: Rgba::BLACK.with_alpha(0.5), dx: 3.0, dy: 4.0, blur: 10.0 });
+    let outer = group("Outer", vec![sq("a", 10.0), group("Nested", vec![sq("b", 25.0), sq("b2", 30.0)]), fx]);
+    let mut doc = Document::default();
+    doc.add_shape(outer);
+    doc.add_shape(sq("loose", 80.0));
+    let svg = io::svg::export(&doc, &mut f);
+    assert!(usvg::roxmltree::Document::parse(&svg).is_ok(), "well-formed:\n{svg}");
+    let x = usvg::roxmltree::Document::parse(&svg).unwrap();
+    let parent_of = |id: &str| x.descendants().find(|n| n.attribute("id") == Some(id)).and_then(|n| n.ancestors().skip(1).find(|a| a.has_tag_name("g") && a.attribute("id").is_some())).and_then(|a| a.attribute("id"));
+    assert_eq!(parent_of("a"), Some("Outer"));
+    assert_eq!(parent_of("b"), Some("Nested"));
+    assert_eq!(parent_of("Nested"), Some("Outer"));
+    assert_eq!(parent_of("c"), Some("Inner"));
+    assert_eq!(parent_of("Inner"), Some("Shadowed"));
+    assert_eq!(parent_of("Shadowed"), Some("Outer"));
+    assert_eq!(parent_of("loose"), None);
+    // Opening it again gives the groups back (one-member groups are
+    // unwrapped on import, so these have two).
+    let back = io::svg::import(svg.as_bytes(), &mut f).unwrap();
+    let names: Vec<String> = back.all_ids().iter().filter_map(|id| back.get(*id)).filter(|s| s.kind.children().is_some()).map(|s| s.name.clone()).collect();
+    for n in ["Outer", "Nested", "Shadowed", "Inner"] {
+        assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
+    }
+}
+
+#[test]
 fn svg_exports_dashes_shadow_and_units() {
     let mut f = fonts();
     let mut doc = sample_doc();
@@ -884,6 +927,41 @@ mod app_tests {
         assert_eq!(d.app.doc.artboards.len(), 1);
         assert!(d.app.doc.get(shape).is_some());
         assert!(!crate::commands::Cmd::DeleteArtboard.enabled(&d.app), "the last artboard stays");
+    }
+
+    #[test]
+    fn copy_and_paste_an_artboard() {
+        use crate::commands::Cmd;
+        use crate::platform::clipboard::ClipContent;
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), None);
+        app.doc.set_size(400.0, 300.0);
+        let a = app.doc.primary().id;
+        app.doc.artboard_mut(a).unwrap().name = "Hero".into();
+        let mut s = Shape::new(ShapeKind::Rect { w: 20.0, h: 20.0, radii: [0.0; 4] });
+        s.transform = Affine::translate((10.0, 10.0));
+        app.doc.add_shape(s);
+        // Nothing selected: nothing to copy, until the artboard is.
+        app.selection.clear();
+        app.artboard_selected = false;
+        assert!(!Cmd::Copy.enabled(&app));
+        app.activate_artboard(a, true);
+        assert!(Cmd::Copy.enabled(&app) && Cmd::CopySvg.enabled(&app) && Cmd::CopyPng.enabled(&app));
+        Cmd::Copy.run(&mut app, &ctx);
+        let p = app.clipboard.clone().unwrap();
+        assert_eq!((p.shapes.len(), p.artboard.as_ref().map(|a| a.name.as_str())), (1, Some("Hero")));
+        assert!(app.clipboard_svg.contains(r#"viewBox="0 0 400 300""#), "the whole artboard as SVG");
+        let (_, w, h, _) = app.selection_png(1.0, 8000.0).unwrap();
+        assert_eq!((w, h), (400, 300));
+        // Pasting makes a new artboard with the artwork at the same spot in it.
+        app.paste_content(ClipContent::Internal(p), None);
+        assert_eq!(app.doc.artboards.len(), 2);
+        let new = app.active().clone();
+        assert!(new.id != a && new.name == "Hero copy" && (new.w, new.h) == (400.0, 300.0) && new.x >= 400.0);
+        let copied = app.shapes_in(new.id);
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].transform.translation(), kurbo::Vec2::new(new.x + 10.0, new.y + 10.0));
+        assert_eq!(app.shapes_in(a).len(), 1, "the original keeps its artwork");
     }
 
     #[test]
@@ -4002,6 +4080,18 @@ fn artboards_migrate_page_and_export() {
     doc.primary_mut().x = 500.0;
     let svg = io::svg::export(&doc, &mut f);
     assert!(svg.contains(r#"viewBox="0 0 100 50""#));
+    doc.primary_mut().x = 0.0;
+    // A bar of the first artboard (centre on it) that overhangs the second
+    // stays out of the second's export.
+    let mut bar = Shape::new(ShapeKind::Rect { w: 280.0, h: 5.0, radii: [0.0; 4] });
+    bar.transform = Affine::translate((-50.0, 32.0));
+    bar.fill = Some(Paint::Solid(Rgba::from_hex("#FFFF00").unwrap()));
+    doc.add_shape(bar);
+    export::export(&doc, &[], b, &Options { format: Format::Png, scale: 1.0, ..Default::default() }, &png, &mut f).unwrap();
+    assert_eq!(image::open(&png).unwrap().to_rgba8().get_pixel(25, 34).0, [0, 0, 255, 255]);
+    let first = dir.join("first.png");
+    export::export(&doc, &[], doc.primary().id, &Options { format: Format::Png, scale: 1.0, ..Default::default() }, &first, &mut f).unwrap();
+    assert_eq!(image::open(&first).unwrap().to_rgba8().get_pixel(50, 34).0, [255, 255, 0, 255]);
 }
 
 /// A group with shadow, outline and noise, used by the group effect tests.
@@ -4627,4 +4717,16 @@ fn clipboard_dib_becomes_png() {
     let img = read(dib_to_png(&dib(32, &[&[10, 20, 30, 0, 10, 20, 30, 0], &[10, 20, 30, 0, 10, 20, 30, 0]])).unwrap());
     assert_eq!(img.get_pixel(0, 0).0, [30, 20, 10, 255]);
     assert!(dib_to_png(&[1, 2, 3]).is_none());
+}
+
+#[test]
+fn big_textures_fit_the_gpu() {
+    // Images larger than the GPU's texture limit are scaled down to it
+    // (egui panics on bigger textures).
+    let img = egui::ColorImage::filled([3396, 1356], egui::Color32::RED);
+    let fit = render::fit_texture(img, 2048);
+    assert_eq!(fit.size, [2048, 818]);
+    assert_eq!(fit.pixels[1000], egui::Color32::RED);
+    let small = render::fit_texture(egui::ColorImage::filled([10, 20], egui::Color32::RED), 2048);
+    assert_eq!(small.size, [10, 20]);
 }

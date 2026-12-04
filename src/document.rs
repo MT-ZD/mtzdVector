@@ -2640,6 +2640,16 @@ impl Document {
         d
     }
 
+    /// `page` with only the artwork of that artboard: top-level shapes that
+    /// belong to another one (`home_of`, with `bounds` their bounds) stay out
+    /// even where they overhang it. Loose shapes on the canvas stay.
+    pub fn page_own(&self, id: u64, mut bounds: impl FnMut(&Shape) -> Option<kurbo::Rect>) -> Document {
+        let keep: std::collections::HashSet<u64> = self.shapes.iter().filter(|s| self.home_of(s, bounds(s)).is_none_or(|h| h == id)).map(|s| s.id).collect();
+        let mut d = self.page(id);
+        d.shapes.retain(|s| keep.contains(&s.id));
+        d
+    }
+
     /// This document with its first artboard at the origin (exporters assume
     /// it); borrowed when it already is.
     pub fn at_origin(&self) -> std::borrow::Cow<'_, Document> {

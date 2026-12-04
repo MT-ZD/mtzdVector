@@ -294,7 +294,7 @@ impl crate::app::App {
             self.notify("Printing is not available here");
             return;
         }
-        let pages: Vec<crate::document::Document> = self.doc.artboards.iter().map(|a| self.doc.page(a.id)).collect();
+        let pages: Vec<crate::document::Document> = self.doc.artboards.iter().map(|a| crate::io::export::artboard_page(&self.doc, a.id, &mut self.fonts)).collect();
         let title = self.file_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
         let pdf = match crate::io::pdf::export_pdf(&pages, &mut self.fonts, &crate::io::pdf::PdfOptions { real_text: true, title: title.clone(), ..Default::default() }) {
             Ok(p) => p,

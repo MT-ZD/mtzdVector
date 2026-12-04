@@ -250,6 +250,12 @@ fn section_header(app: &mut App, ui: &mut Ui, sec: Option<u64>, n: usize, h: f32
         } else if resp.clicked() {
             app.activate_artboard(a.id, true);
         }
+        if resp.hovered() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
+            app.activate_artboard(a.id, true);
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin()).or(resp.hover_pos()) {
+                app.open_context_menu(pos, true);
+            }
+        }
     }
     rect
 }

@@ -202,7 +202,7 @@ pub fn animation_pages(doc: &Document, selection: &[u64], artboard: Option<u64>,
         Some(id) => Ok(docs
             .iter()
             .map(|d| {
-                let mut p = d.page(id);
+                let mut p = artboard_page(d, id, fonts);
                 if !keep_bg {
                     p.primary_mut().background = Rgba::WHITE.with_alpha(0.0);
                 }
@@ -223,6 +223,13 @@ pub fn animation_pages(doc: &Document, selection: &[u64], artboard: Option<u64>,
     }
 }
 
+/// Artboard `id` moved to the origin with only its own artwork (see
+/// `Document::page_own`).
+pub fn artboard_page(doc: &Document, id: u64, fonts: &mut FontManager) -> Document {
+    let mut cache = crate::render::GeoCache::default();
+    doc.page_own(id, |s| cache.update(s, fonts).bounds)
+}
+
 /// Longest side of a preview, in pixels.
 const PREVIEW_PX: f64 = 1000.0;
 
@@ -233,8 +240,8 @@ pub fn preview_page(doc: &Document, selection: &[u64], active: u64, opts: &Optio
     let pages = if opts.area == Area::AllArtboards { doc.artboards.len().max(1) } else { 1 };
     let mut d = match opts.area {
         Area::Selection => selection_document(doc, selection, fonts, keep).ok_or("Nothing selected to export")?,
-        Area::Artboard => doc.page(doc.artboard(active).map(|a| a.id).unwrap_or(doc.primary().id)),
-        Area::AllArtboards => doc.page(doc.artboards[page.min(pages - 1)].id),
+        Area::Artboard => artboard_page(doc, doc.artboard(active).map(|a| a.id).unwrap_or(doc.primary().id), fonts),
+        Area::AllArtboards => artboard_page(doc, doc.artboards[page.min(pages - 1)].id, fonts),
     };
     if !keep {
         d.primary_mut().background = Rgba::WHITE.with_alpha(0.0);
@@ -434,11 +441,11 @@ pub fn export_with_progress(doc: &Document, selection: &[u64], active: u64, opts
         }
         Area::Artboard => {
             let id = doc.artboard(active).map(|a| a.id).unwrap_or(doc.primary().id);
-            write_one(&prep(doc.page(id)), opts, path, fonts)?;
+            write_one(&prep(artboard_page(doc, id, fonts)), opts, path, fonts)?;
             Ok(vec![path.to_path_buf()])
         }
         Area::AllArtboards if opts.format == Format::Pdf => {
-            let pages: Vec<Document> = doc.artboards.iter().map(|a| prep(doc.page(a.id))).collect();
+            let pages: Vec<Document> = doc.artboards.iter().map(|a| prep(artboard_page(doc, a.id, fonts))).collect();
             std::fs::write(path, super::pdf::export_pdf(&pages, fonts, &pdf_options(opts, path))?).map_err(|e| e.to_string())?;
             Ok(vec![path.to_path_buf()])
         }
@@ -446,7 +453,7 @@ pub fn export_with_progress(doc: &Document, selection: &[u64], active: u64, opts
             let mut out = Vec::new();
             for a in &doc.artboards {
                 let p = if doc.artboards.len() == 1 { path.to_path_buf() } else { artboard_path(path, &a.name) };
-                write_one(&prep(doc.page(a.id)), opts, &p, fonts)?;
+                write_one(&prep(artboard_page(doc, a.id, fonts)), opts, &p, fonts)?;
                 out.push(p);
             }
             Ok(out)
@@ -563,7 +570,7 @@ pub fn export_slices(doc: &Document, targets: &[SliceTarget], dir: &Path, fonts:
         let (name, slices, src) = match *t {
             SliceTarget::Artboard(id) => {
                 let Some(a) = doc.artboard(id) else { continue };
-                (a.name.clone(), a.exports.clone(), doc.page(id))
+                (a.name.clone(), a.exports.clone(), artboard_page(doc, id, fonts))
             }
             SliceTarget::Shape(id) => {
                 let Some(s) = doc.get(id) else { continue };

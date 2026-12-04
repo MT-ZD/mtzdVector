@@ -649,11 +649,35 @@ fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, Str
     let mut body = String::new();
     // Open effect groups: (item index, body offset where their members start).
     let mut open: Vec<(usize, usize)> = Vec::new();
+    // Open plain groups (`<g id>`): their id and how many effect groups
+    // were open when they were.
+    let mut plain: Vec<(u64, usize)> = Vec::new();
+    let close_plain = |plain: &mut Vec<(u64, usize)>, keep: usize, body: &mut String| {
+        while plain.len() > keep {
+            plain.pop();
+            body.push_str("  </g>\n");
+        }
+    };
     for (i, item) in items.iter().enumerate() {
         while open.last().is_some_and(|&(g, _)| i > g + items[g].span) {
+            // Plain groups inside it end with it.
+            let keep = plain.iter().take_while(|p| p.1 < open.len()).count();
+            close_plain(&mut plain, keep, &mut body);
             let (g, start) = open.pop().unwrap();
             close_group(g, &items[g], start, &mut body, &mut defs);
             wrap_blend_mask(doc, g, &items[g], start, &mut body, &mut defs);
+        }
+        // Follow the item's plain groups: close the ones it left, open the
+        // ones it entered.
+        let same = plain.iter().zip(item.groups.iter()).take_while(|(p, g)| p.0 == g.id).count();
+        close_plain(&mut plain, same, &mut body);
+        for g in &item.groups[same..] {
+            let id = match layer_id(&g.name) {
+                n if n.is_empty() => String::new(),
+                n => format!(r#" id="{n}""#),
+            };
+            writeln!(body, "  <g{id}>").unwrap();
+            plain.push((g.id, open.len()));
         }
         if item.span > 0 {
             open.push((i, body.len()));
@@ -796,9 +820,12 @@ fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, Str
         tag_item(tag, i, start, &mut body);
     }
     while let Some((g, start)) = open.pop() {
+        let keep = plain.iter().take_while(|p| p.1 < open.len()).count();
+        close_plain(&mut plain, keep, &mut body);
         close_group(g, &items[g], start, &mut body, &mut defs);
         wrap_blend_mask(doc, g, &items[g], start, &mut body, &mut defs);
     }
+    close_plain(&mut plain, 0, &mut body);
     (defs, body)
 }
 

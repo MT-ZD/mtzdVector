@@ -2667,7 +2667,9 @@ impl App {
                             mesh.colored_vertex(self.view.to_screen(Point::new(q[0] as f64, q[1] as f64)), col);
                         }
                         mesh.indices = idx;
-                        painter.add(mesh);
+                        if !mesh.indices.is_empty() {
+                            painter.add(mesh);
+                        }
                     }
                     let s = if hovered { Stroke::new(2.0, accent) } else { Stroke::new(1.0, accent.gamma_multiply(0.55)) };
                     render::outline(painter, &r.path, &self.view, s);

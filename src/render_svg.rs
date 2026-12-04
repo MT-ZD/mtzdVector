@@ -192,7 +192,7 @@ impl GeoCache {
             let tex = render_document(&d, fonts, w, h).map(|px| {
                 let pixels = px.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])).collect();
                 let img = egui::ColorImage { size: [w as usize, h as usize], source_size: egui::vec2(w as f32, h as f32), pixels };
-                painter.ctx().load_texture(format!("svg-{}", shape.id), img, egui::TextureOptions::LINEAR)
+                crate::render::load_texture(painter.ctx(), format!("svg-{}", shape.id), img, egui::TextureOptions::LINEAR)
             });
             self.svg_tex.insert(shape.id, SvgTex { key, rect: region, tex });
         }

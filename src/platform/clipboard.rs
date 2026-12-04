@@ -40,6 +40,9 @@ pub struct Payload {
     /// Origin of the artboard the shapes were copied from (None: loose).
     #[serde(default)]
     pub origin: Option<(f64, f64)>,
+    /// A copied artboard (its artwork in `shapes`): pastes as a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artboard: Option<crate::document::Artboard>,
 }
 
 impl Payload {
@@ -70,7 +73,7 @@ pub fn build_payload(doc: &Document, ids: &[u64]) -> Payload {
             images.insert(id, a.clone());
         }
     }
-    Payload { app: "mtzd-vector".into(), version: 1, shapes, images, origin: None }
+    Payload { app: "mtzd-vector".into(), version: 1, shapes, images, origin: None, artboard: None }
 }
 
 pub fn payload_to_json(p: &Payload) -> Vec<u8> {

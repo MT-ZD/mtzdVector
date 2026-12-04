@@ -252,6 +252,9 @@ impl Session {
                     self.app.select_all();
                 } else if arg == "none" {
                     self.app.selection.clear();
+                } else if let Some(ids) = arg.strip_prefix("id:") {
+                    // By shape id (nested ones too).
+                    self.app.selection = ids.split(',').filter_map(|i| i.parse::<u64>().ok()).filter(|i| self.app.doc.get(*i).is_some()).collect();
                 } else {
                     let shapes: Vec<u64> = self.app.doc.shapes().iter().map(|s| s.id).collect();
                     self.app.selection = arg.split(',').filter_map(|i| i.parse::<usize>().ok()).filter_map(|i| shapes.get(i).copied()).collect();
