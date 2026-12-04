@@ -268,6 +268,35 @@ pub fn offset_dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Preferences: interface size, nudge, autosave, new-document unit, layout reset.
+/// The colour pickers' field, chosen from previews. Writes the shared picker
+/// look (which the settings follow), like the pickers themselves do.
+fn picker_styles(ui: &mut egui::Ui) {
+    use crate::color::{PickerStyle, picker_prefs, set_picker_prefs, style_preview};
+    let mut prefs = picker_prefs(ui.ctx());
+    let size = 76.0;
+    for style in PickerStyle::ALL {
+        let on = prefs.style == style;
+        let r = ui
+            .vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::same(5))
+                    .corner_radius(theme::radius())
+                    .stroke(egui::Stroke::new(if on { 2.0 } else { 1.0 }, if on { theme::ACCENT } else { ui.visuals().widgets.noninteractive.bg_stroke.color }))
+                    .show(ui, |ui| style_preview(ui, style, size));
+                ui.label(RichText::new(style.label()).size(theme::FONT_SM).color(if on { theme::TEXT } else { TEXT_DIM }));
+            })
+            .response;
+        // Over the preview, so the whole card is one button.
+        let click = ui.interact(r.rect, ui.id().with(("picker_style", style as u8)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        widgets::describe(&click, egui::accesskit::Role::Button, &format!("{} colour picker", style.label()), None);
+        if click.clicked() {
+            prefs.style = style;
+            set_picker_prefs(ui.ctx(), prefs);
+        }
+    }
+}
+
 fn preferences(app: &mut App, ctx: &egui::Context) {
     if !app.ui.prefs.open {
         return;
@@ -292,6 +321,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
         widgets::prop_row(ui, "Backup", |ui| {
             widgets::tip(ui.checkbox(&mut s.keep_backup, "Keep the previous version"), "Saving keeps the file it replaces as NAME.mvec~ next to it", None);
         });
+        widgets::prop_row(ui, "Colours", picker_styles);
         widgets::prop_row(ui, "Text", |ui| {
             widgets::tip(ui.checkbox(&mut s.spell_check, "Check spelling"), "Underline misspelled words while editing text. Dictionaries come from the system, or are downloaded once (wooorm/dictionaries)", None);
             let code = s.language.clone();

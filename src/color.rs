@@ -77,13 +77,53 @@ struct PickerState {
     hex: String,
 }
 
-/// How every colour picker looks: the wheel or the square, and HSL or RGB
-/// sliders. Shared by all pickers and saved with the settings.
+/// The picker's main field.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
+pub enum PickerStyle {
+    /// Saturation / lightness square under a hue slider.
+    #[default]
+    Square,
+    /// Hue ring around a rotating triangle (hue, white, black).
+    Triangle,
+    /// Hue ring around a saturation / value square.
+    Ring,
+}
+
+impl PickerStyle {
+    pub const ALL: [PickerStyle; 3] = [PickerStyle::Square, PickerStyle::Triangle, PickerStyle::Ring];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PickerStyle::Square => "Square",
+            PickerStyle::Triangle => "Triangle",
+            PickerStyle::Ring => "Ring",
+        }
+    }
+}
+
+/// How every colour picker looks: its field (chosen in Preferences) and
+/// HSL or RGB sliders. Shared by all pickers and saved with the settings.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(from = "RawPickerPrefs")]
 pub struct PickerPrefs {
-    pub wheel: bool,
+    pub style: PickerStyle,
     pub mode: PickerMode,
+}
+
+/// Settings as saved, also by versions with only the wheel switch.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct RawPickerPrefs {
+    style: Option<PickerStyle>,
+    wheel: bool,
+    mode: PickerMode,
+}
+
+impl From<RawPickerPrefs> for PickerPrefs {
+    fn from(r: RawPickerPrefs) -> Self {
+        let style = r.style.unwrap_or(if r.wheel { PickerStyle::Triangle } else { PickerStyle::Square });
+        PickerPrefs { style, mode: r.mode }
+    }
 }
 
 fn prefs_id() -> Id {
@@ -216,21 +256,7 @@ pub fn hsl_wheel(ui: &mut Ui, h: &mut f32, s: &mut f32, l: &mut f32, id: Id) -> 
     let ang = |hue: f32| -hue.to_radians();
     let at = |a: f32, r: f32| c + vec2(a.cos(), a.sin()) * r;
     let painter = ui.painter();
-    // Hue ring.
-    let n = 120;
-    let mut mesh = Mesh::default();
-    for i in 0..=n {
-        let hue = i as f32 / n as f32 * 360.0;
-        let col = hsl32(hue, 1.0, 0.5);
-        mesh.colored_vertex(at(ang(hue), r_in), col);
-        mesh.colored_vertex(at(ang(hue), r_out), col);
-    }
-    for i in 0..n as u32 {
-        let k = i * 2;
-        mesh.add_triangle(k, k + 1, k + 2);
-        mesh.add_triangle(k + 1, k + 2, k + 3);
-    }
-    painter.add(mesh);
+    hue_ring(painter, c, r_in, r_out, *h);
     // Triangle vertices: pure hue, black, white.
     let pv = at(ang(*h), tri_r);
     let kv = at(ang(*h + 120.0), tri_r);
@@ -246,22 +272,12 @@ pub fn hsl_wheel(ui: &mut Ui, h: &mut f32, s: &mut f32, l: &mut f32, id: Id) -> 
     let m = *l - chroma / 2.0;
     let max = *l + chroma / 2.0;
     let knob = pv * chroma + (kv.to_vec2() * (1.0 - max)) + (wv.to_vec2() * m);
-    painter.circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
-    painter.circle_stroke(knob, 7.5, Stroke::new(1.0, Color32::from_black_alpha(160)));
-    let hk = at(ang(*h), r_in + ring / 2.0);
-    painter.circle_stroke(hk, ring / 2.0 - 1.0, Stroke::new(2.0, Color32::WHITE));
-    painter.circle_stroke(hk, ring / 2.0 + 0.5, Stroke::new(1.0, Color32::from_black_alpha(160)));
+    knob_ring(painter, knob);
 
     // Interaction: the press decides between ring and triangle.
-    let key = id.with("wheel_drag");
     let mut changed = false;
-    if let Some(p) = resp.interact_pointer_pos() {
-        if resp.drag_started() || resp.clicked() || (resp.is_pointer_button_down_on() && !resp.dragged()) {
-            let on_ring = (p - c).length() > r_in - 2.0;
-            ui.data_mut(|d| d.insert_temp(key, on_ring));
-        }
-        let on_ring = ui.data_mut(|d| d.get_temp::<bool>(key).unwrap_or(false));
-        if resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked() {
+    if let Some((p, on_ring)) = ring_press(ui, &resp, c, r_in, id) {
+        {
             if on_ring {
                 let v = p - c;
                 *h = (-v.y.atan2(v.x)).to_degrees().rem_euclid(360.0);
@@ -281,6 +297,197 @@ pub fn hsl_wheel(ui: &mut Ui, h: &mut f32, s: &mut f32, l: &mut f32, id: Id) -> 
         }
     }
     changed
+}
+
+/// Hue ring between radii `r_in` and `r_out` (red at the right, hue growing
+/// counter-clockwise), with a knob at `h`.
+fn hue_ring(painter: &egui::Painter, c: egui::Pos2, r_in: f32, r_out: f32, h: f32) {
+    let at = |hue: f32, r: f32| {
+        let a = -hue.to_radians();
+        c + vec2(a.cos(), a.sin()) * r
+    };
+    let n = 120;
+    let mut mesh = Mesh::default();
+    for i in 0..=n {
+        let hue = i as f32 / n as f32 * 360.0;
+        let col = hsl32(hue, 1.0, 0.5);
+        mesh.colored_vertex(at(hue, r_in), col);
+        mesh.colored_vertex(at(hue, r_out), col);
+    }
+    for i in 0..n as u32 {
+        let k = i * 2;
+        mesh.add_triangle(k, k + 1, k + 2);
+        mesh.add_triangle(k + 1, k + 2, k + 3);
+    }
+    painter.add(mesh);
+    let ring = r_out - r_in;
+    let hk = at(h, r_in + ring / 2.0);
+    painter.circle_stroke(hk, ring / 2.0 - 1.0, Stroke::new(2.0, Color32::WHITE));
+    painter.circle_stroke(hk, ring / 2.0 + 0.5, Stroke::new(1.0, Color32::from_black_alpha(160)));
+}
+
+/// The colour knob inside a field.
+fn knob_ring(painter: &egui::Painter, at: egui::Pos2) {
+    painter.circle_stroke(at, 6.0, Stroke::new(2.0, Color32::WHITE));
+    painter.circle_stroke(at, 7.5, Stroke::new(1.0, Color32::from_black_alpha(160)));
+}
+
+/// Pointer on a ring picker while pressed: its position, and whether the
+/// press began on the ring (it then drags the hue until released).
+fn ring_press(ui: &Ui, resp: &Response, c: egui::Pos2, r_in: f32, id: Id) -> Option<(egui::Pos2, bool)> {
+    let key = id.with("wheel_drag");
+    let p = resp.interact_pointer_pos()?;
+    if resp.drag_started() || resp.clicked() || (resp.is_pointer_button_down_on() && !resp.dragged()) {
+        let on_ring = (p - c).length() > r_in - 2.0;
+        ui.data_mut(|d| d.insert_temp(key, on_ring));
+    }
+    let on_ring = ui.data_mut(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    (resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked()).then_some((p, on_ring))
+}
+
+/// HSL saturation / lightness to HSV saturation / value.
+pub fn sl_to_sv(s: f32, l: f32) -> (f32, f32) {
+    let v = l + s * l.min(1.0 - l);
+    let sv = if v > 1e-6 { 2.0 * (1.0 - l / v) } else { 0.0 };
+    (sv.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+}
+
+/// HSV saturation / value to HSL saturation / lightness.
+pub fn sv_to_sl(sv: f32, v: f32) -> (f32, f32) {
+    let l = v * (1.0 - sv / 2.0);
+    let m = l.min(1.0 - l);
+    let s = if m > 1e-6 { (v - l) / m } else { 0.0 };
+    (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+/// Hue ring around a saturation (across) / value (down) square, as in
+/// painting apps. Returns true when h/s/l changed.
+pub fn ring_square(ui: &mut Ui, h: &mut f32, s: &mut f32, l: &mut f32, id: Id) -> bool {
+    let side = ui.available_width().min(168.0);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::click_and_drag());
+    let c = outer.center();
+    let r_out = side / 2.0 - 2.0;
+    let ring = (r_out * 0.16).max(10.0);
+    let r_in = r_out - ring;
+    let half = (r_in - 6.0) * std::f32::consts::FRAC_1_SQRT_2;
+    let sq = Rect::from_center_size(c, Vec2::splat(half * 2.0));
+    // Saturation / value, kept while they map to the current HSL (black
+    // and white alone don't say where on their edge the knob was).
+    let key = id.with("ring_sv");
+    let (mut sv, mut v) = match ui.data(|d| d.get_temp::<[f32; 4]>(key)) {
+        Some([a, b, ps, pl]) if (ps - *s).abs() < 1e-4 && (pl - *l).abs() < 1e-4 => (a, b),
+        _ => sl_to_sv(*s, *l),
+    };
+    let painter = ui.painter();
+    hue_ring(painter, c, r_in, r_out, *h);
+    let n = 10;
+    let mut mesh = Mesh::default();
+    let (hr, hg, hb) = hsl_to_rgb(*h, 1.0, 0.5);
+    for yi in 0..=n {
+        for xi in 0..=n {
+            let (fs, fv) = (xi as f32 / n as f32, 1.0 - yi as f32 / n as f32);
+            // HSV: value × (white blended toward the pure hue by saturation).
+            let mix = |p: f32| fv * (1.0 - fs + fs * p);
+            mesh.colored_vertex(pos2(sq.left() + fs * sq.width(), sq.top() + (1.0 - fv) * sq.height()), c32(mix(hr), mix(hg), mix(hb)));
+        }
+    }
+    for yi in 0..n {
+        for xi in 0..n {
+            let i = (yi * (n + 1) + xi) as u32;
+            let r = (n + 1) as u32;
+            mesh.add_triangle(i, i + 1, i + r);
+            mesh.add_triangle(i + 1, i + r, i + r + 1);
+        }
+    }
+    painter.add(mesh);
+    knob_ring(painter, pos2(sq.left() + sv * sq.width(), sq.top() + (1.0 - v) * sq.height()));
+
+    let mut changed = false;
+    if let Some((p, on_ring)) = ring_press(ui, &resp, c, r_in, id) {
+        if on_ring {
+            let d = p - c;
+            *h = (-d.y.atan2(d.x)).to_degrees().rem_euclid(360.0);
+        } else {
+            sv = ((p.x - sq.left()) / sq.width()).clamp(0.0, 1.0);
+            v = 1.0 - ((p.y - sq.top()) / sq.height()).clamp(0.0, 1.0);
+            (*s, *l) = sv_to_sl(sv, v);
+        }
+        changed = true;
+    }
+    ui.data_mut(|d| d.insert_temp(key, [sv, v, *s, *l]));
+    changed
+}
+
+/// Saturation (across) / lightness (down) square at hue `h`.
+fn sl_square(ui: &mut Ui, h: f32, s: &mut f32, l: &mut f32, height: f32) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click_and_drag());
+    {
+        let painter = ui.painter().with_clip_rect(rect);
+        let mut mesh = Mesh::default();
+        let (nx, ny) = (12, 12);
+        for yi in 0..=ny {
+            for xi in 0..=nx {
+                let fs = xi as f32 / nx as f32;
+                let fl = 1.0 - yi as f32 / ny as f32;
+                mesh.colored_vertex(pos2(rect.left() + fs * rect.width(), rect.top() + (1.0 - fl) * rect.height()), hsl32(h, fs, fl));
+            }
+        }
+        for yi in 0..ny {
+            for xi in 0..nx {
+                let i = (yi * (nx + 1) + xi) as u32;
+                let r = (nx + 1) as u32;
+                mesh.add_triangle(i, i + 1, i + r);
+                mesh.add_triangle(i + 1, i + r, i + r + 1);
+            }
+        }
+        painter.add(mesh);
+        knob_ring(&painter, pos2(rect.left() + *s * rect.width(), rect.top() + (1.0 - *l) * rect.height()));
+        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_black_alpha(90)), StrokeKind::Inside);
+    }
+    if let Some(p) = resp.interact_pointer_pos()
+        && (resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked())
+    {
+        *s = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        *l = 1.0 - ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        return true;
+    }
+    false
+}
+
+/// A small, inert drawing of a picker style (for Preferences).
+pub fn style_preview(ui: &mut Ui, style: PickerStyle, size: f32) {
+    let id = Id::new(("picker_preview", style as u8));
+    let (mut h, mut s, mut l) = (265.0, 0.85, 0.45);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, Vec2::splat(size))).sense(Sense::hover()), |ui| {
+        ui.set_width(size);
+        match style {
+            PickerStyle::Square => {
+                // The hue strip under it, as in the picker.
+                sl_square(ui, h, &mut s, &mut l, size - 14.0);
+                let r = ui.allocate_exact_size(vec2(size, 8.0), Sense::hover()).0;
+                let mut mesh = Mesh::default();
+                for i in 0..=24 {
+                    let t = i as f32 / 24.0;
+                    let col = hsl32(t * 360.0, 1.0, 0.5);
+                    mesh.colored_vertex(pos2(r.left() + t * r.width(), r.top()), col);
+                    mesh.colored_vertex(pos2(r.left() + t * r.width(), r.bottom()), col);
+                    if i > 0 {
+                        let k = (i * 2) as u32;
+                        mesh.add_triangle(k - 2, k - 1, k);
+                        mesh.add_triangle(k - 1, k, k + 1);
+                    }
+                }
+                ui.painter().add(mesh);
+            }
+            PickerStyle::Triangle => {
+                hsl_wheel(ui, &mut h, &mut s, &mut l, id);
+            }
+            PickerStyle::Ring => {
+                ring_square(ui, &mut h, &mut s, &mut l, id);
+            }
+        }
+    });
 }
 
 fn barycentric(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> (f32, f32, f32) {
@@ -350,8 +557,12 @@ pub fn color_picker_with(ui: &mut Ui, color: &mut Rgba, id: Id, mut tools: Optio
     let mut prefs = picker_prefs(ui.ctx());
     let before = prefs;
     let mut reuse = None;
-    if prefs.wheel {
-        hsl_changed |= hsl_wheel(ui, &mut st.h, &mut st.s, &mut st.l, id);
+    let wheel = prefs.style != PickerStyle::Square;
+    if wheel {
+        hsl_changed |= match prefs.style {
+            PickerStyle::Ring => ring_square(ui, &mut st.h, &mut st.s, &mut st.l, id),
+            _ => hsl_wheel(ui, &mut st.h, &mut st.s, &mut st.l, id),
+        };
         if let Some(t) = &mut tools {
             let bottom = ui.min_rect().bottom();
             let right = ui.max_rect().right();
@@ -360,59 +571,21 @@ pub fn color_picker_with(ui: &mut Ui, color: &mut Rgba, id: Id, mut tools: Optio
             reuse = t.show(&mut child);
         }
     } else {
-        // Saturation / lightness field.
-        let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 140.0), Sense::click_and_drag());
-        {
-            let painter = ui.painter().with_clip_rect(rect);
-            let mut mesh = Mesh::default();
-            let (nx, ny) = (12, 12);
-            for yi in 0..=ny {
-                for xi in 0..=nx {
-                    let s = xi as f32 / nx as f32;
-                    let l = 1.0 - yi as f32 / ny as f32;
-                    mesh.colored_vertex(
-                        pos2(rect.left() + s * rect.width(), rect.top() + (1.0 - l) * rect.height()),
-                        hsl32(st.h, s, l),
-                    );
-                }
-            }
-            for yi in 0..ny {
-                for xi in 0..nx {
-                    let i = (yi * (nx + 1) + xi) as u32;
-                    let r = (nx + 1) as u32;
-                    mesh.add_triangle(i, i + 1, i + r);
-                    mesh.add_triangle(i + 1, i + r, i + r + 1);
-                }
-            }
-            painter.add(mesh);
-            let knob = pos2(rect.left() + st.s * rect.width(), rect.top() + (1.0 - st.l) * rect.height());
-            painter.circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
-            painter.circle_stroke(knob, 7.5, Stroke::new(1.0, Color32::from_black_alpha(140)));
-            ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_black_alpha(90)), StrokeKind::Inside);
-        }
-        if let Some(p) = resp.interact_pointer_pos() {
-            if resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked() {
-                st.s = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                st.l = 1.0 - ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-                hsl_changed = true;
-            }
-        }
+        hsl_changed |= sl_square(ui, st.h, &mut st.s, &mut st.l, 140.0);
     }
 
-    // Mode switch.
+    // Slider mode (the field's style is in Preferences).
     ui.horizontal(|ui| {
-        widgets::segmented(ui, &mut prefs.wheel, &[(false, egui_phosphor::regular::SQUARE), (true, egui_phosphor::regular::CIRCLE_HALF)]);
         widgets::segmented(ui, &mut prefs.mode, &[(PickerMode::Hsl, "HSL"), (PickerMode::Rgb, "RGB")]);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !prefs.wheel {
+            if !wheel {
                 if let Some(t) = &mut tools {
                     reuse = t.show(ui);
                     ui.spacing_mut().item_spacing.x = 6.0;
                 }
             }
             // The row is tight next to the eyedropper.
-            let font = if !prefs.wheel && tools.is_some() { egui::FontId::monospace(theme::FONT_SM) } else { egui::TextStyle::Monospace.resolve(ui.style()) };
+            let font = if !wheel && tools.is_some() { egui::FontId::monospace(theme::FONT_SM) } else { egui::TextStyle::Monospace.resolve(ui.style()) };
             let r = ui.add(egui::TextEdit::singleline(&mut st.hex).desired_width(76.0).font(font));
             if r.changed() || r.lost_focus() {
                 if let Some(c) = Rgba::from_hex(&st.hex) {
@@ -421,7 +594,7 @@ pub fn color_picker_with(ui: &mut Ui, color: &mut Rgba, id: Id, mut tools: Optio
                     changed = true;
                 }
             }
-            if prefs.wheel || tools.is_none() {
+            if wheel || tools.is_none() {
                 ui.label(egui::RichText::new("Hex").color(theme::TEXT_DIM));
             }
         });

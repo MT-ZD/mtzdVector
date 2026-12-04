@@ -17,12 +17,19 @@ pub fn load() -> Vec<PathBuf> {
         .and_then(|d| serde_json::from_slice::<Vec<PathBuf>>(&d).ok())
         .unwrap_or_default()
         .into_iter()
+        // Older versions stored Windows paths as `\\?\C:\…`.
+        .map(crate::platform::plain_path)
         .filter(|p| p.exists())
-        .collect()
+        .fold(Vec::new(), |mut list, p| {
+            if !list.contains(&p) {
+                list.push(p);
+            }
+            list
+        })
 }
 
 pub fn push(path: &Path) {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = crate::platform::canonical(path);
     let mut list = load();
     list.retain(|p| p != &path);
     list.insert(0, path);

@@ -24,6 +24,38 @@ pub mod net {
     pub use uds_windows::{UnixListener, UnixStream};
 }
 
+/// `path` made absolute with links resolved, in the form people know: on
+/// Windows `C:\…` rather than the `\\?\C:\…` that `canonicalize` gives.
+pub fn canonical(path: &std::path::Path) -> std::path::PathBuf {
+    plain_path(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+}
+
+/// A Windows verbatim path (`\\?\C:\…`, `\\?\UNC\server\…`) without its
+/// prefix, unless it needs it (too long for the plain form).
+pub fn plain_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    match path.to_str().and_then(strip_verbatim) {
+        Some(p) => p.into(),
+        None => path,
+    }
+}
+
+/// The plain form of a verbatim Windows path, when it has one.
+pub fn strip_verbatim(p: &str) -> Option<String> {
+    // MAX_PATH: longer paths only work in the verbatim form.
+    let fits = |s: &str| s.len() < 260;
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        let plain = format!(r"\\{rest}");
+        return fits(&plain).then_some(plain);
+    }
+    let rest = p.strip_prefix(r"\\?\")?;
+    // Only drive paths (`C:\…`); other verbatim forms have no plain one.
+    let b = rest.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && fits(rest)).then(|| rest.to_string())
+}
+
 /// Child processes: no console window flashing up on Windows (the app is
 /// a GUI program, so each console tool would get one).
 pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {

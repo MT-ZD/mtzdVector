@@ -2126,23 +2126,28 @@ mod app_tests {
 
     #[test]
     fn picker_look_is_a_global_setting() {
-        use crate::color::{PickerMode, PickerPrefs, picker_prefs, set_picker_prefs};
+        use crate::color::{PickerMode, PickerPrefs, PickerStyle, picker_prefs, set_picker_prefs};
         let mut d = Driver::new();
         let mut s = d.app.settings.clone();
-        s.picker = PickerPrefs { wheel: true, mode: PickerMode::Rgb };
+        s.picker = PickerPrefs { style: PickerStyle::Ring, mode: PickerMode::Rgb };
         let ctx = d.ctx.clone();
         d.app.apply_settings(s, &ctx);
-        assert_eq!(picker_prefs(&d.ctx), PickerPrefs { wheel: true, mode: PickerMode::Rgb });
+        assert_eq!(picker_prefs(&d.ctx), PickerPrefs { style: PickerStyle::Ring, mode: PickerMode::Rgb });
         // A change made in any picker lands in the settings.
-        set_picker_prefs(&d.ctx, PickerPrefs { wheel: false, mode: PickerMode::Rgb });
+        set_picker_prefs(&d.ctx, PickerPrefs { style: PickerStyle::Square, mode: PickerMode::Rgb });
         d.frames(2, vec![]);
-        assert_eq!(d.app.settings.picker, PickerPrefs { wheel: false, mode: PickerMode::Rgb });
+        assert_eq!(d.app.settings.picker, PickerPrefs { style: PickerStyle::Square, mode: PickerMode::Rgb });
         // And survives a settings.json round trip.
         let json = serde_json::to_string(&d.app.settings).unwrap();
         let back: crate::settings::Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.picker.mode, PickerMode::Rgb);
         let old: crate::settings::Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.picker, PickerPrefs::default());
+        // Settings from before the styles: the wheel was the triangle.
+        let old: crate::settings::Settings = serde_json::from_str(r#"{"picker":{"wheel":true,"mode":"Rgb"}}"#).unwrap();
+        assert_eq!(old.picker, PickerPrefs { style: PickerStyle::Triangle, mode: PickerMode::Rgb });
+        let back: crate::settings::Settings = serde_json::from_str(&serde_json::to_string(&d.app.settings).unwrap()).unwrap();
+        assert_eq!(back.picker.style, PickerStyle::Square);
     }
 
     #[test]
@@ -4729,4 +4734,28 @@ fn big_textures_fit_the_gpu() {
     assert_eq!(fit.pixels[1000], egui::Color32::RED);
     let small = render::fit_texture(egui::ColorImage::filled([10, 20], egui::Color32::RED), 2048);
     assert_eq!(small.size, [10, 20]);
+}
+
+#[test]
+fn hsv_and_hsl_convert_both_ways() {
+    use crate::color::{sl_to_sv, sv_to_sl};
+    for (s, l) in [(0.85, 0.45), (1.0, 0.5), (0.3, 0.8), (0.0, 0.6), (0.5, 0.1)] {
+        let (sv, v) = sl_to_sv(s, l);
+        let (s2, l2) = sv_to_sl(sv, v);
+        assert!((s - s2).abs() < 1e-4 && (l - l2).abs() < 1e-4, "{s} {l} -> {sv} {v} -> {s2} {l2}");
+    }
+    // Pure hue is full saturation and value; white is no saturation, full value.
+    assert_eq!(sl_to_sv(1.0, 0.5), (1.0, 1.0));
+    assert_eq!(sl_to_sv(0.0, 1.0), (0.0, 1.0));
+}
+
+#[test]
+fn windows_paths_lose_the_verbatim_prefix() {
+    use crate::platform::strip_verbatim;
+    assert_eq!(strip_verbatim(r"\\?\C:\Users\klaud\Downloads\chess-boom.mvec").as_deref(), Some(r"C:\Users\klaud\Downloads\chess-boom.mvec"));
+    assert_eq!(strip_verbatim(r"\\?\UNC\server\share\a.mvec").as_deref(), Some(r"\\server\share\a.mvec"));
+    assert_eq!(strip_verbatim(r"C:\plain.mvec"), None);
+    // Too long for the plain form, or not a drive path: kept as they are.
+    assert_eq!(strip_verbatim(&format!(r"\\?\C:\{}.mvec", "a".repeat(300))), None);
+    assert_eq!(strip_verbatim(r"\\?\Volume{1234}\a.mvec"), None);
 }
