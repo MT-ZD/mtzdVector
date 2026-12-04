@@ -53,11 +53,14 @@ and aarch64:
 On first start the AppImage and binary add themselves to your application
 menu. Both need glibc 2.35 or newer (Ubuntu 22.04 and later).
 
-There is also a Windows build (x86_64, Windows 10 1803 or newer): extract
-`mtzd-vector-<version>-windows-x86_64.zip` and run `mtzd-vector.exe`. It
-is portable: there's no installer and no `.mvec` file association yet.
-Linux-only features are missing there: Wayland pen pressure, file manager
-thumbnails and the rich clipboard (copying shapes to other apps as SVG).
+There is also a Windows build (x86_64, Windows 10 1803 or newer): run
+`mtzd-vector-<version>-windows-x86_64-setup.exe`, which installs it for your
+user (no admin rights), adds it to the Start menu and opens `.mvec` files
+with it, or extract the portable `mtzd-vector-<version>-windows-x86_64.zip`
+and run `mtzd-vector.exe`. Either way it updates itself from these releases: on start it downloads a newer version
+in the background and installs it for the next start (Restart in the status
+bar, or turn it off in Preferences). Linux-only features are missing there:
+Wayland pen pressure and file manager thumbnails.
 EPS import needs [Ghostscript](https://ghostscript.com/releases/gsdnld.html).
 
 ### Flatpak (recommended)

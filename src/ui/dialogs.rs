@@ -175,7 +175,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 crate::logo::show(ui, 44.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("mtzdVector").size(16.0).strong());
-                    ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(TEXT_DIM));
+                    let build = crate::update::commit().map(|c| format!(" · build {}", &c[..c.len().min(7)])).unwrap_or_default();
+                    ui.label(RichText::new(format!("Version {}{build}", env!("CARGO_PKG_VERSION"))).color(TEXT_DIM));
+                    let latest = match &app.updater.status {
+                        crate::update::Status::UpToDate(tag) => Some(format!("Up to date ({tag})")),
+                        crate::update::Status::Ready(tag) => Some(format!("{tag} installed: restart to use it")),
+                        crate::update::Status::Downloading(tag) => Some(format!("Downloading {tag}…")),
+                        _ => None,
+                    };
+                    if let Some(l) = latest {
+                        ui.label(RichText::new(l).size(theme::FONT_SM).color(TEXT_DIM));
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -293,6 +303,11 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+        if crate::update::supported() {
+            widgets::prop_row(ui, "Updates", |ui| {
+                widgets::tip(ui.checkbox(&mut s.check_updates, "Update automatically"), "On start, download a newer release from GitHub and install it for the next start", None);
+            });
+        }
         widgets::prop_row(ui, "Tablet", |ui| {
             widgets::tip_long(ui.checkbox(&mut s.tablet, "Pen pressure"), "Pen pressure", None, "Read drawing tablets directly for pen pressure (Wayland). Turn off if your pen misbehaves; it then works as a mouse. Applies after a restart");
         });

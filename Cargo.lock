@@ -2041,6 +2041,7 @@ name = "mtzd-vector"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "clipboard-win",
  "dirs",
  "eframe",
  "egui",
@@ -2067,6 +2068,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "serde_json",
+ "sha2",
  "spellbook",
  "subsetter",
  "uds_windows",

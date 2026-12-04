@@ -57,8 +57,19 @@ GitHub Release with generated notes. Nothing is rebuilt.
 
 CI builds `mtzd-vector.exe` with MSVC (`windows` job in
 `.github/workflows/build.yml`) and zips it with the license and readme.
+It also builds an installer with Inno Setup (`windows/mtzd-vector.iss`) and
+checks it with a silent install and uninstall. The installer is per user
+(`%LOCALAPPDATA%\Programs\mtzdVector`, no admin prompt, and writable for
+the updater), makes mtzdVector the default app for `.mvec` and offers it
+under "Open with" for SVG, PDF, AI and EPS. To build it locally:
+`iscc packaging\windows\mtzd-vector.iss` after `cargo build --release`.
 `build.rs` embeds `windows/mtzd-vector.ico` (made from `logo.svg`) as the
-exe icon. Release builds are GUI programs (no console window); command-line
+exe icon and records the commit (`GITHUB_SHA`), which the updater
+(`src/update.rs`) compares with the latest release's tag through the GitHub
+API. A newer release's zip is downloaded, checked against the asset's
+SHA-256, and its exe swapped in beside the running one (renamed to
+`mtzd-vector.exe.old`, deleted on the next start). Local builds have no
+commit and don't update. Release builds are GUI programs (no console window); command-line
 modes such as `--export` attach to the terminal they were started from.
 
 ## Native builds

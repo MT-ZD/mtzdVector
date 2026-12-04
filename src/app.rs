@@ -397,6 +397,10 @@ pub struct App {
     pub mcp: crate::mcp::live::State,
     /// Select this shape after the frame (panels can't change the selection mid-frame).
     pub pending_select: Option<u64>,
+    pub updater: crate::update::Updater,
+    /// Since the last V release: a V press, a Paste event (see `handle_keys`).
+    pub v_seen: bool,
+    pub paste_seen: bool,
     pub icons: crate::icons::IconLibrary,
     pub session: crate::session::Session,
     pub egui_ctx: egui::Context,
@@ -539,6 +543,9 @@ impl App {
             pending_cmd: None,
             mcp: Default::default(),
             pending_select: None,
+            updater: Default::default(),
+            v_seen: false,
+            paste_seen: false,
             icons: crate::icons::IconLibrary::new(ctx.clone()),
             session: Default::default(),
             egui_ctx: ctx.clone(),

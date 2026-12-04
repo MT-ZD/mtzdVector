@@ -4596,3 +4596,35 @@ fn refit_curves_stay_on_the_outline() {
         assert!(worst < 0.3, "corner {corner} scale {scale}: fitted curve strays {worst:.2} px");
     }
 }
+
+/// Windows clipboard bitmaps (CF_DIB) become PNGs: bottom-up rows, BGR(A),
+/// 32-bit with an all-zero alpha byte read as opaque.
+#[test]
+fn clipboard_dib_becomes_png() {
+    use crate::platform::clipboard::dib_to_png;
+    let dib = |bits: u16, rows: &[&[u8]]| {
+        let mut d = Vec::new();
+        for v in [40u32, 2, 2] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&1u16.to_le_bytes());
+        d.extend_from_slice(&bits.to_le_bytes());
+        d.extend_from_slice(&[0; 24]);
+        for r in rows {
+            d.extend_from_slice(r);
+        }
+        d
+    };
+    let read = |png: Vec<u8>| image::load_from_memory(&png).unwrap().to_rgba8();
+    // 24-bit: rows padded to 4 bytes, bottom row first. Top: red, green; bottom: blue, white.
+    let img = read(dib_to_png(&dib(24, &[&[255, 0, 0, 255, 255, 255, 0, 0], &[0, 0, 255, 0, 255, 0, 0, 0]])).unwrap());
+    assert_eq!((img.width(), img.height()), (2, 2));
+    assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
+    assert_eq!(img.get_pixel(0, 1).0, [0, 0, 255, 255]);
+    assert_eq!(img.get_pixel(1, 1).0, [255, 255, 255, 255]);
+    // 32-bit with zero alpha (screenshots): opaque, not invisible.
+    let img = read(dib_to_png(&dib(32, &[&[10, 20, 30, 0, 10, 20, 30, 0], &[10, 20, 30, 0, 10, 20, 30, 0]])).unwrap());
+    assert_eq!(img.get_pixel(0, 0).0, [30, 20, 10, 255]);
+    assert!(dib_to_png(&[1, 2, 3]).is_none());
+}

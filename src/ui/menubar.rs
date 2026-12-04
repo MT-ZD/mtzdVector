@@ -213,6 +213,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         cmd_item(ui, app, Cmd::AgentChat);
                     }
                     ui.separator();
+                    if Cmd::CheckUpdates.available(app) {
+                        cmd_item(ui, app, Cmd::CheckUpdates);
+                    }
                     cmd_item(ui, app, Cmd::About);
                 });
                 menus_right = ui.cursor().min.x;

@@ -50,6 +50,7 @@ mod text_edit;
 mod text_flow;
 mod thumbnail;
 mod units;
+mod update;
 mod ui;
 
 /// The window's context, for waking it from other threads.
@@ -69,7 +70,19 @@ impl Wake {
 static WAKE: Wake = Wake(std::sync::OnceLock::new());
 
 fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Restarted after an update: let the old process finish first, so this
+    // one becomes the single instance.
+    if let Some(i) = args.iter().position(|a| a == "--wait-pid") {
+        let pid = args.get(i + 1).and_then(|p| p.parse::<u32>().ok());
+        args.drain(i..(i + 2).min(args.len()));
+        if let Some(pid) = pid {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while session::pid_alive(pid) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
     // Print to the terminal for command-line use. Not for --mcp: its
     // stdio is the agent's pipe.
     #[cfg(windows)]
@@ -190,6 +203,10 @@ fn main() -> eframe::Result {
             WAKE.set(cc.egui_ctx.clone());
             // Agents (`--mcp`) drive this window through a socket.
             mcp::live::listen(|| WAKE.with_ctx(|c| c.request_repaint()));
+            update::cleanup();
+            if app.settings.check_updates {
+                app.updater.start(false, || WAKE.with_ctx(|c| c.request_repaint()));
+            }
             for f in files {
                 app.open_path(f);
             }

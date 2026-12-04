@@ -52,6 +52,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let mono = |s: String| RichText::new(s).size(theme::FONT_SM).color(TEXT_DIM);
             unit_menu(app, ui);
             agent_chip(app, ui);
+            update_chip(app, ui);
             ui.label(mono(format!("{} selected · {} objects", app.selection.len(), app.doc.shapes().len())));
             let f = crate::units::fmt_value;
             if let Some(b) = app.selection_bounds() {
@@ -129,6 +130,17 @@ pub fn unit_menu(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+}
+
+/// An update is installed: restart into it.
+fn update_chip(app: &mut App, ui: &mut Ui) {
+    let crate::update::Status::Ready(tag) = &app.updater.status else { return };
+    let text = format!("{}  Restart for {tag}", egui_phosphor::regular::ARROW_CIRCLE_UP);
+    let r = ui.add(egui::Button::new(RichText::new(text).size(theme::FONT_SM).color(theme::SUCCESS)).frame(false));
+    if super::widgets::tip(r, "The new version is installed. Restart to use it (you're asked about unsaved changes first); it also starts next time you open mtzdVector", None).clicked() {
+        app.updater.restart = true;
+        app.guarded(crate::session::Guarded::Quit);
+    }
 }
 
 /// While an agent is connected: who, and what it is doing (click: Agents dialog).

@@ -197,7 +197,8 @@ impl SystemClipboard {
                 return SystemClipboard { available: ok };
             }
         }
-        SystemClipboard { available: false }
+        // Windows' clipboard takes any format by name, so it's always rich.
+        SystemClipboard { available: cfg!(windows) }
     }
 
     pub fn available(&self) -> bool {
@@ -215,8 +216,13 @@ impl SystemClipboard {
                 .collect();
             return Options::new().copy_multi(sources).map_err(|e| e.to_string());
         }
-        let _ = items;
-        Err("rich clipboard unavailable".into())
+        #[cfg(windows)]
+        return win::copy(items);
+        #[cfg(not(windows))]
+        {
+            let _ = items;
+            Err("rich clipboard unavailable".into())
+        }
     }
 
     /// Read the best representation currently on the clipboard.
@@ -238,6 +244,104 @@ impl SystemClipboard {
             });
             let bytes = rx.recv_timeout(Duration::from_millis(2000)).ok()??;
             return decode(&mime, bytes);
+        }
+        #[cfg(windows)]
+        return win::read();
+        #[cfg(not(windows))]
+        None
+    }
+}
+
+/// A Windows `CF_DIB` (BITMAPINFO header and pixels, what screenshots and
+/// most apps put on the clipboard) as PNG. 32-bit bitmaps whose alpha is all
+/// zero are opaque (the usual case: the alpha byte is padding).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+    let u32_at = |o: usize| dib.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u16_at = |o: usize| dib.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let header = u32_at(0)? as usize;
+    let bits = u16_at(14)?;
+    let compression = u32_at(16)?;
+    let used = u32_at(32).unwrap_or(0) as usize;
+    let palette = if bits <= 8 { if used > 0 { used } else { 1 << bits } } else { used } * 4;
+    // BI_BITFIELDS with a plain info header: three masks follow it.
+    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let offset = 14 + header + masks + palette;
+    let mut bmp = Vec::with_capacity(14 + dib.len());
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&(offset as u32).to_le_bytes());
+    bmp.extend_from_slice(dib);
+    let mut img = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).ok()?.to_rgba8();
+    if bits == 32 && img.pixels().all(|p| p[3] == 0) {
+        img.pixels_mut().for_each(|p| p[3] = 255);
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
+}
+
+/// The Windows clipboard: formats are registered by name, so ours and the
+/// MIME types other apps use (Inkscape's `image/svg+xml`, browsers' `PNG`)
+/// work as they are.
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use clipboard_win::{Clipboard, formats, raw, register_format};
+
+    /// Image formats by the names apps register, best first.
+    const IMAGES: [&str; 6] = ["PNG", "image/png", "image/webp", "JFIF", "image/jpeg", "GIF"];
+
+    fn format(name: &str) -> Option<u32> {
+        register_format(name).map(|f| f.get())
+    }
+
+    fn get(format: u32) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        raw::get_vec(format, &mut out).ok().map(|_| out)
+    }
+
+    pub fn copy(items: Vec<(&str, Vec<u8>)>) -> Result<(), String> {
+        // Images go through egui (PNG plus a bitmap other apps understand).
+        if items.iter().all(|(m, _)| m.starts_with("image/") && *m != MIME_SVG) {
+            return Err("image copy goes through egui".into());
+        }
+        let _open = Clipboard::new_attempts(10).map_err(|e| e.to_string())?;
+        raw::empty().map_err(|e| e.to_string())?;
+        for (mime, bytes) in items {
+            if mime.starts_with("text/plain") {
+                raw::set_string_with(&String::from_utf8_lossy(&bytes), clipboard_win::options::NoClear).map_err(|e| e.to_string())?;
+            } else if let Some(f) = format(mime) {
+                raw::set_without_clear(f, &bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read() -> Option<ClipContent> {
+        let _open = Clipboard::new_attempts(10).ok()?;
+        for mime in [MIME_INTERNAL, MIME_SVG] {
+            if let Some(f) = format(mime).filter(|f| raw::is_format_avail(*f)) {
+                return decode(mime, get(f)?);
+            }
+        }
+        if raw::is_format_avail(formats::CF_HDROP) {
+            let mut files = Vec::new();
+            if raw::get_file_list_path(&mut files).is_ok() && !files.is_empty() {
+                return Some(ClipContent::Files(files));
+            }
+        }
+        if let Some(f) = IMAGES.iter().filter_map(|m| format(m)).find(|f| raw::is_format_avail(*f)) {
+            return Some(ClipContent::Image(get(f)?));
+        }
+        if raw::is_format_avail(formats::CF_DIB) {
+            return dib_to_png(&get(formats::CF_DIB)?).map(ClipContent::Image);
+        }
+        if raw::is_format_avail(formats::CF_UNICODETEXT) {
+            let mut text = Vec::new();
+            raw::get_string(&mut text).ok()?;
+            return decode("text/plain", text);
         }
         None
     }

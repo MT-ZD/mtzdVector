@@ -68,7 +68,7 @@ fn enabled() -> bool {
 }
 
 /// Whether the process that wrote an autosave is still running.
-fn pid_alive(pid: u32) -> bool {
+pub fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
@@ -195,7 +195,8 @@ impl App {
     pub fn answer_prompt(&mut self, save: Option<bool>, ctx: &egui::Context) {
         let Some(action) = self.session.prompt.take() else { return };
         match save {
-            None => {}
+            // Cancelled: no quitting, so no restarting either.
+            None => self.updater.restart = false,
             Some(true) => {
                 self.save(false);
                 // Save dialog cancelled or failed: keep the document.

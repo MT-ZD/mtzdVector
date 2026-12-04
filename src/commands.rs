@@ -139,6 +139,7 @@ pub enum Cmd {
     Agents,
     AgentChat,
     AgentMention,
+    CheckUpdates,
     About,
     // Tools
     Tool(Tool),
@@ -248,7 +249,7 @@ impl Cmd {
             ToggleLocked, Rename, ArtboardSettings, NewArtboard, DuplicateArtboard, DeleteArtboard, NextArtboard, PrevArtboard, ZoomArtboard, Group, Ungroup, CreateComponent, DetachInstance, ResetInstance, GoToMain, BringToFront, BringForward, SendBackward, SendToBack, AlignLeft, AlignHCenter,
             AlignRight, AlignTop, AlignVCenter, AlignBottom, DistributeH, DistributeV, Union, Subtract, Intersect, Exclude, Flatten, MakeClip, ReleaseClip, AddAutoLayout, RemoveAutoLayout, MakeMask, MakeAlphaMask, ReleaseMask, BlendShapes, EnvelopeWarp, ExpandLive, ReleaseLive, TraceImage, NodesSmooth,
             NodesSharp, NodesCusp, DeleteNodes, ToggleClosed, BreakAtNode, JoinNodes, ReversePath, SimplifyPath, OffsetPath, TextAlignLeft, TextAlignCenter, TextAlignRight, ShowTypography, ConvertTextType, TextOnPath, ReleaseTextPath, LinkTextFrames, UnlinkTextFrames, ZoomIn,
-            ZoomOut, ZoomFit, Zoom100, ZoomSelection, ToggleRulers, ToggleTimeline, PlayPause, ToggleStudio, ToggleSnap, ToggleGuides, ToggleOutline, ToggleGrid, ClearGuides, Palette, Shortcuts, Agents, AgentChat, AgentMention, About,
+            ZoomOut, ZoomFit, Zoom100, ZoomSelection, ToggleRulers, ToggleTimeline, PlayPause, ToggleStudio, ToggleSnap, ToggleGuides, ToggleOutline, ToggleGrid, ClearGuides, Palette, Shortcuts, Agents, AgentChat, AgentMention, CheckUpdates, About,
         ];
         v.extend(Cmd::TOOLS);
         v.extend((0..10).map(Cmd::Opacity));
@@ -261,6 +262,7 @@ impl Cmd {
         match self {
             Cmd::Plugin(i) => app.plugins.cmd_on(i),
             Cmd::AgentChat | Cmd::AgentMention => app.settings.acp.enabled,
+            Cmd::CheckUpdates => crate::update::supported(),
             _ => true,
         }
     }
@@ -383,6 +385,7 @@ impl Cmd {
             Agents => "ai, mcp, claude, cursor, codex, gemini, assistant, automation, llm, copilot",
             AgentChat => "ai, claude, chat, assistant, acp, ask, prompt, llm, copilot",
             AgentMention => "ai, claude, ask about, reference, at, tag, chat",
+            CheckUpdates => "update, upgrade, new version, release, download",
             About => "version, info, credits",
             Tool(t) => {
                 use crate::app::Tool as T;
@@ -550,6 +553,7 @@ impl Cmd {
             Agents => m("AI Agents…", icon::ROBOT, &[], C::Help, Global),
             AgentChat => m("Agent", icon::SPARKLE, &[], C::Help, Global),
             AgentMention => m("Mention in Agent", icon::AT, &[], C::Help, Canvas),
+            CheckUpdates => m("Check for Updates", icon::CLOUD_ARROW_DOWN, &[], C::Help, Global),
             About => m("About mtzdVector", icon::INFO, &[], C::Help, Global),
 
             Opacity(n) => {
@@ -866,6 +870,7 @@ impl Cmd {
                 let ids = app.selection.clone();
                 crate::ui::agent_chat::mention_layers(app, &ids);
             }
+            CheckUpdates => app.check_updates(ctx),
             About => app.ui.about_open = true,
             Tool(t) => app.set_tool(t),
             Opacity(k) => app.set_opacity(if k == 0 { 1.0 } else { k as f32 / 10.0 }),

@@ -1,4 +1,4 @@
-# Linux packages (tarball, AppImage, Flatpak) and a Windows zip for every
+# Linux packages (tarball, AppImage, Flatpak) and a Windows zip and installer for every
 # push to main, kept as workflow artifacts. Publishing them is a separate,
 # manual step: the Release workflow (release.yml).
 name: Build
@@ -105,6 +105,31 @@ jobs:
           mkdir -p "dist/$name"
           cp target/release/mtzd-vector.exe LICENSE README.md "dist/$name/"
           cd dist && 7z a -tzip "mtzd-vector-$label-windows-x86_64.zip" "$name" >/dev/null && rm -r "$name"
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
+          $label = $env:GITHUB_SHA.Substring(0, 7)
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          & $iscc /Q "/DAppVersion=$version" "/DBuild=$label" "/DExe=$PWD\target\release\mtzd-vector.exe" `
+            "/DOutput=mtzd-vector-$label-windows-x86_64-setup" "/O$PWD\dist" packaging\windows\mtzd-vector.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installer smoke test
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist\*-setup.exe
+          $dir = "$env:RUNNER_TEMP\mtzdVector"
+          Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir"
+          if (-not (Test-Path "$dir\mtzd-vector.exe")) { throw "exe not installed" }
+          $progid = (Get-ItemProperty 'HKCU:\Software\Classes\.mvec').'(default)'
+          if ($progid -ne 'mtzdVector.Document') { throw ".mvec is associated with '$progid'" }
+          $open = (Get-ItemProperty 'HKCU:\Software\Classes\mtzdVector.Document\shell\open\command').'(default)'
+          if ($open -ne "`"$dir\mtzd-vector.exe`" `"%1`"") { throw "open command is '$open'" }
+          Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          # The uninstaller finishes in a copy of itself: give it a moment.
+          for ($i = 0; $i -lt 30 -and (Test-Path 'HKCU:\Software\Classes\mtzdVector.Document'); $i++) { Start-Sleep 1 }
+          if (Test-Path 'HKCU:\Software\Classes\mtzdVector.Document') { throw "uninstall left the association" }
       - uses: actions/upload-artifact@v4
         with:
           name: binaries-windows-x86_64

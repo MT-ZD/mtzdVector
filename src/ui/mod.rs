@@ -167,6 +167,14 @@ impl UiState {
 }
 
 impl eframe::App for App {
+    /// Restart into an installed update (Restart in the status bar).
+    fn on_exit(&mut self) {
+        if self.updater.restart {
+            let files: Vec<_> = self.file_path.iter().chain(self.tabs.iter().filter_map(|t| t.file_path.as_ref())).filter(|p| p.exists()).cloned().collect();
+            crate::update::relaunch(&files);
+        }
+    }
+
     /// Tablet pens (read through tablet-v2) drive the pointer like a mouse.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.mcp_raw_input(ctx, raw);
@@ -286,6 +294,7 @@ impl App {
         // Canvas edits: instances follow on the next frame (tick asks for it).
         self.components_tick();
         self.mcp_tick(&ctx);
+        self.update_tick();
         self.cache.prune(&self.doc);
     }
 
@@ -309,12 +318,27 @@ impl App {
         ctx.input(|i| {
             for e in &i.events {
                 match e {
-                    Event::Key { key, physical_key, pressed: true, modifiers, .. } => presses.push(Press { key: *key, physical: *physical_key, mods: *modifiers }),
+                    // Windows: egui-winit swallows Ctrl+V when the clipboard
+                    // holds no text (an image, files), press and Paste event
+                    // alike. Only the release comes through: paste on that.
+                    Event::Key { key: Key::V, pressed: false, .. } if cfg!(windows) => {
+                        if !self.v_seen && !self.paste_seen {
+                            let mut mods = i.modifiers;
+                            (mods.ctrl, mods.command) = (true, true);
+                            presses.push(Press { key: Key::V, physical: Some(Key::V), mods });
+                        }
+                        (self.v_seen, self.paste_seen) = (false, false);
+                    }
+                    Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                        self.v_seen |= *key == Key::V;
+                        presses.push(Press { key: *key, physical: *physical_key, mods: *modifiers });
+                    }
                     // egui-winit turns Ctrl+C/X/V into these events (the keys never
                     // arrive). Use them unless our own keyboard listener is active.
                     Event::Copy if !rich_keys => presses.push(Press { key: Key::C, physical: Some(Key::C), mods: i.modifiers }),
                     Event::Cut if !rich_keys => presses.push(Press { key: Key::X, physical: Some(Key::X), mods: i.modifiers }),
                     Event::Paste(t) if !rich_keys => {
+                        self.paste_seen = true;
                         fallback_paste = Some(t.clone());
                         presses.push(Press { key: Key::V, physical: Some(Key::V), mods: i.modifiers });
                     }

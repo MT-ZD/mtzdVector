@@ -46,6 +46,8 @@ pub struct Settings {
     pub show_timeline: bool,
     /// Let AI agents (`--mcp`) drive the open window.
     pub agent_control: bool,
+    /// Update from GitHub Releases on start (Windows builds from CI).
+    pub check_updates: bool,
     /// The Agent window (chat with Claude or another ACP agent); off by default.
     pub acp: crate::acp::AcpSettings,
     /// Per plugin (by id): switched on, and its own settings.
@@ -78,6 +80,7 @@ impl Default for Settings {
             tablet: true,
             show_timeline: false,
             agent_control: true,
+            check_updates: true,
             acp: Default::default(),
             plugins: Default::default(),
         }
