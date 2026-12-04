@@ -2088,6 +2088,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtzd-vector-thumbs"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "windows",
+ "windows-core",
+ "zip",
+]
+
+[[package]]
 name = "mtzd-webm"
 version = "0.1.0"
 dependencies = [

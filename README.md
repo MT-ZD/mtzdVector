@@ -59,8 +59,8 @@ user (no admin rights), adds it to the Start menu and opens `.mvec` files
 with it, or extract the portable `mtzd-vector-<version>-windows-x86_64.zip`
 and run `mtzd-vector.exe`. Either way it updates itself from these releases: on start it downloads a newer version
 in the background and installs it for the next start (Restart in the status
-bar, or turn it off in Preferences). Linux-only features are missing there:
-Wayland pen pressure and file manager thumbnails.
+bar, or turn it off in Preferences). Explorer shows `.mvec` thumbnails once
+it has run. Pen pressure is Linux-only (Wayland).
 EPS import needs [Ghostscript](https://ghostscript.com/releases/gsdnld.html).
 
 ### Flatpak (recommended)

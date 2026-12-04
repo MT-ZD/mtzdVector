@@ -63,6 +63,14 @@ checks it with a silent install and uninstall. The installer is per user
 the updater), makes mtzdVector the default app for `.mvec` and offers it
 under "Open with" for SVG, PDF, AI and EPS. To build it locally:
 `iscc packaging\windows\mtzd-vector.iss` after `cargo build --release`.
+
+Explorer thumbnails come from `crates/thumbs-win`, a COM
+`IThumbnailProvider` DLL that shows the `preview.png` every saved document
+carries. CI builds it first and embeds it in the exe (`MTZD_THUMBS_DLL`,
+read by `build.rs`); on every start the app writes it to
+`%LOCALAPPDATA%\mtzdVector\thumbnails` under a hashed name and registers it
+for the user (`src/platform/thumbs_win.rs`, also `--install-desktop`). So
+the installer, the portable zip and auto-updates all bring it.
 `build.rs` embeds `windows/mtzd-vector.ico` (made from `logo.svg`) as the
 exe icon and records the commit (`GITHUB_SHA`), which the updater
 (`src/update.rs`) compares with the latest release's tag through the GitHub

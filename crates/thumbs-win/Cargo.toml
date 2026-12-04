@@ -1,0 +1,23 @@
+[package]
+name = "mtzd-vector-thumbs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Windows Explorer thumbnails for mtzdVector documents (the preview.png they carry)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+zip = { version = "9.4.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-core = "0.62"

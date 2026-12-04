@@ -8,6 +8,8 @@ pub mod clipboard;
 #[cfg(target_os = "linux")]
 pub mod desktop;
 pub mod single;
+#[cfg(windows)]
+pub mod thumbs_win;
 #[cfg(target_os = "linux")]
 pub mod dnd_wayland;
 #[cfg(target_os = "linux")]

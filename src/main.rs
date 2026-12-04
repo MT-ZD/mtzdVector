@@ -111,6 +111,17 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--install-desktop") {
+        match platform::thumbs_win::install() {
+            Ok(changed) => println!("Explorer thumbnails {}", if changed { "installed" } else { "up to date (or not in this build)" }),
+            Err(e) => {
+                eprintln!("install failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--mcp") {
         std::process::exit(mcp::run(&args[i + 1..]));
     }
@@ -170,6 +181,13 @@ fn main() -> eframe::Result {
     std::thread::spawn(|| {
         if let Err(e) = platform::desktop::install() {
             eprintln!("desktop entry: {e}");
+        }
+    });
+    // Explorer thumbnails for .mvec (this build's handler).
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        if let Err(e) = platform::thumbs_win::install() {
+            eprintln!("thumbnails: {e}");
         }
     });
     let mut viewport = egui::ViewportBuilder::default();

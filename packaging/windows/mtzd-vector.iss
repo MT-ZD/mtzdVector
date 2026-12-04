@@ -5,6 +5,9 @@
 ; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\mtzdVector,
 ; which the auto-updater can write to, makes mtzdVector the default app for
 ; .mvec and offers it under "Open with" for the other formats it reads.
+; Explorer thumbnails: the exe carries the handler (crates/thumbs-win) and
+; registers it for the user (src/platform/thumbs_win.rs), here and on every
+; start, so auto-updates keep it current. Uninstall removes it.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -20,6 +23,9 @@
 #endif
 #define ProgId "mtzdVector.Document"
 #define ExeName "mtzd-vector.exe"
+; crates/thumbs-win/src/lib.rs CLSID, and Explorer's thumbnail handler slot.
+#define ThumbsClsid "{{2710E8BF-394D-46A2-A573-D96BEB7C17EF}"
+#define ThumbnailSlot "{{E357FCCD-A995-4576-B01F-234630154E96}"
 
 [Setup]
 ; Never change: it identifies the installation for upgrades and uninstall.
@@ -65,6 +71,8 @@ Type: files; Name: "{app}\{#ExeName}.new"
 [UninstallDelete]
 Type: files; Name: "{app}\{#ExeName}.old"
 Type: files; Name: "{app}\{#ExeName}.new"
+; The thumbnail handler the app put there (left if Explorer has it loaded).
+Type: filesandordirs; Name: "{localappdata}\mtzdVector\thumbnails"
 
 [Icons]
 Name: "{autoprograms}\mtzdVector"; Filename: "{app}\{#ExeName}"
@@ -78,6 +86,9 @@ Root: HKA; Subkey: "Software\Classes\.mvec\OpenWithProgids"; ValueType: string; 
 Root: HKA; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueName: ""; ValueData: "mtzdVector document"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#ProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ExeName}"",0"
 Root: HKA; Subkey: "Software\Classes\{#ProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ExeName}"" ""%1"""
+; Thumbnails in Explorer: registered by the app (see [Run]), removed here.
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#ThumbsClsid}"; Flags: uninsdeletekey dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\.mvec\ShellEx\{#ThumbnailSlot}"; Flags: uninsdeletekey dontcreatekey
 ; "Open with" for the other formats it reads, without taking them over.
 Root: HKA; Subkey: "Software\Classes\Applications\{#ExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "mtzdVector"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\{#ExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ExeName}"",0"
@@ -95,4 +106,5 @@ Root: HKA; Subkey: "Software\Classes\.ai\OpenWithProgids"; ValueType: string; Va
 Root: HKA; Subkey: "Software\Classes\.eps\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
+Filename: "{app}\{#ExeName}"; Parameters: "--install-desktop"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,mtzdVector}"; Flags: nowait postinstall skipifsilent
