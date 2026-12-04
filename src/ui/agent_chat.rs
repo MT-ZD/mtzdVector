@@ -48,6 +48,14 @@ pub struct ChatUi {
     turn: Option<(u64, crate::document::Document)>,
     /// The OS was asked to draw attention to an open question.
     attention: bool,
+    /// Downloading (or checking for a newer) built-in Claude agent.
+    setup: crate::acp::bundled::Setup,
+    /// This run already looked for a newer built-in agent.
+    update_checked: bool,
+    /// A login running in the background (the browser does the rest).
+    login: Option<crate::acp::process::Login>,
+    /// The code typed for a login that asks for one.
+    login_code: String,
 }
 
 enum Action {
@@ -67,6 +75,13 @@ enum Action {
     HoverLayer(u64),
     /// Put the document back as it was before the last prompt.
     UndoTurn,
+    /// Run a "terminal" login method in the background.
+    Login(String),
+    /// Send the typed code to the running login.
+    LoginCode,
+    CancelLogin,
+    /// Download the built-in agent (again).
+    Download,
 }
 
 /// What the window shows about the app, read up front.
@@ -81,6 +96,8 @@ struct Info {
     claimed: HashMap<String, (Vec<u64>, usize)>,
     /// The last turn changed the document and can be undone at once.
     undo_turn: bool,
+    /// The built-in Claude agent is the one used.
+    builtin: bool,
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -107,6 +124,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if !app.ui.agent_chat.open {
         return;
     }
+    setup_tick(app, ctx);
     if app.acp.is_none() && !app.ui.agent_chat.tried {
         start(app, ctx);
     }
@@ -138,6 +156,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         names,
         claimed: app.ui.agent_chat.claimed.clone(),
         undo_turn,
+        builtin: app.settings.acp.builtin(),
     };
     let mut st = std::mem::take(&mut app.ui.agent_chat);
     let chat = app.acp.take();
@@ -197,8 +216,64 @@ pub fn mention_layers(app: &mut App, ids: &[u64]) {
     app.egui_ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
 }
 
+/// The built-in agent: download it when missing, look for a newer one once
+/// per run, start the chat when it arrives; logins finishing restart it.
+fn setup_tick(app: &mut App, ctx: &egui::Context) {
+    let st = &mut app.ui.agent_chat;
+    if let Some(l) = &mut st.login {
+        l.poll();
+        if let Some(r) = l.finished.clone() {
+            st.login = None;
+            match r {
+                Ok(()) => {
+                    // Logged in: start again so the agent sees it.
+                    app.acp = None;
+                    st.tried = false;
+                }
+                Err(e) => st.error = Some(format!("The login didn't finish: {e}")),
+            }
+        }
+    }
+    if !app.settings.acp.builtin() {
+        return;
+    }
+    let st = &mut app.ui.agent_chat;
+    let was_missing = crate::acp::bundled::installed().is_none();
+    match st.setup.poll() {
+        Some(crate::acp::bundled::Status::Ready(v)) => {
+            let running = app.acp.as_ref().and_then(|c| c.version.clone());
+            if app.acp.is_none() {
+                // Just downloaded: start the chat with it.
+                st.tried = false;
+                st.error = None;
+            } else if running.is_some_and(|r| r != v) {
+                app.notify(format!("Claude agent {v} downloaded: it's used from the next chat (⋯ › Restart)"));
+            }
+        }
+        Some(crate::acp::bundled::Status::Failed(e)) if was_missing => app.ui.agent_chat.error = Some(format!("Couldn't download the Claude agent: {e}")),
+        Some(crate::acp::bundled::Status::Failed(e)) => eprintln!("Claude agent update: {e}"),
+        _ => {}
+    }
+    let st = &mut app.ui.agent_chat;
+    if !st.update_checked && !was_missing && !st.setup.busy() {
+        st.update_checked = true;
+        let c = ctx.clone();
+        st.setup.start(move || c.request_repaint());
+    }
+}
+
 fn start(app: &mut App, ctx: &egui::Context) {
     app.ui.agent_chat.tried = true;
+    // The built-in agent comes first (downloaded once, then started).
+    if app.settings.acp.builtin() && crate::acp::bundled::installed().is_none() {
+        let st = &mut app.ui.agent_chat;
+        st.update_checked = true;
+        if !st.setup.busy() && st.error.is_none() {
+            let c = ctx.clone();
+            st.setup.start(move || c.request_repaint());
+        }
+        return;
+    }
     // Pick the last conversation up, in the folder it ran in.
     let saved = app.settings.acp.session.clone().filter(|s| s.cwd.is_dir());
     let cwd = match &saved {
@@ -233,6 +308,32 @@ fn apply(app: &mut App, ctx: &egui::Context, a: Action) {
                 c.client.authenticate(&m);
             }
         }
+        Action::Login(m) => {
+            let Some(chat) = &app.acp else { return };
+            let Some(method) = chat.client.auth_methods.iter().find(|x| x.id == m) else { return };
+            let c = ctx.clone();
+            match chat.login(&method.args, move || c.request_repaint()) {
+                Ok(l) => {
+                    app.ui.agent_chat.login = Some(l);
+                    app.ui.agent_chat.login_code.clear();
+                    app.ui.agent_chat.error = None;
+                }
+                Err(e) => app.ui.agent_chat.error = Some(e),
+            }
+        }
+        Action::LoginCode => {
+            let code = std::mem::take(&mut app.ui.agent_chat.login_code);
+            if let Some(l) = &mut app.ui.agent_chat.login {
+                l.send(&code);
+            }
+        }
+        Action::CancelLogin => app.ui.agent_chat.login = None,
+        Action::Download => {
+            let st = &mut app.ui.agent_chat;
+            st.error = None;
+            let c = ctx.clone();
+            st.setup.start(move || c.request_repaint());
+        }
         Action::SetOption(id, v) => {
             if let Some(c) = &mut app.acp {
                 c.client.set_option(&id, &v);
@@ -241,6 +342,7 @@ fn apply(app: &mut App, ctx: &egui::Context, a: Action) {
         Action::Restart => {
             app.acp = None;
             app.ui.agent_chat.tried = false;
+            app.ui.agent_chat.error = None;
             start(app, ctx);
         }
         Action::NewChat => {
@@ -339,7 +441,9 @@ fn body(ui: &mut Ui, st: &mut ChatUi, chat: Option<&Chat>, info: &Info, actions:
     egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         if let Some(e) = &st.error {
-            failure(ui, e, actions);
+            failure(ui, e, info.builtin, actions);
+        } else if info.builtin && client.is_none() {
+            setup_card(ui, st.setup.status.as_ref());
         }
         match client {
             None => {}
@@ -365,17 +469,17 @@ fn body(ui: &mut Ui, st: &mut ChatUi, chat: Option<&Chat>, info: &Info, actions:
                     State::Starting => {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().size(14.0));
-                            ui.label(RichText::new("Starting the agent… (the first start downloads the Claude adapter)").size(theme::FONT_SM).color(TEXT_DIM));
+                            ui.label(RichText::new("Starting the agent…").size(theme::FONT_SM).color(TEXT_DIM));
                         });
                     }
-                    State::NeedsAuth => login(ui, c, actions),
+                    State::NeedsAuth => login(ui, c, st, actions),
                     State::Working if !c.pending_permission() => {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().size(14.0));
                             ui.label(RichText::new("Working…").size(theme::FONT_SM).color(TEXT_DIM));
                         });
                     }
-                    State::Failed(e) => failure(ui, e, actions),
+                    State::Failed(e) => failure(ui, e, info.builtin, actions),
                     _ => {}
                 }
             }
@@ -470,16 +574,46 @@ fn card(ui: &mut Ui, stroke: Color32, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn failure(ui: &mut Ui, e: &str, actions: &mut Vec<Action>) {
+/// Downloading the built-in agent.
+fn setup_card(ui: &mut Ui, status: Option<&crate::acp::bundled::Status>) {
+    use crate::acp::bundled::Status;
+    card(ui, ACCENT, |ui| {
+        ui.label(RichText::new(format!("{}  Setting up Claude", icon::CLOUD_ARROW_DOWN)).size(theme::FONT_LG).strong().color(TEXT));
+        ui.label(RichText::new("The first time, mtzdVector downloads the Claude agent (about 250 MB, once; updates come by themselves).").size(theme::FONT_SM).color(TEXT_DIM));
+        let mb = |b: u64| b as f64 / 1_048_576.0;
+        match status {
+            Some(Status::Downloading(got, total)) if *total > 0 => {
+                ui.add(egui::ProgressBar::new(*got as f32 / *total as f32).text(format!("{:.0} of {:.0} MB", mb(*got), mb(*total))));
+            }
+            Some(Status::Downloading(got, _)) => {
+                ui.add(egui::ProgressBar::new(0.0).text(format!("{:.0} MB", mb(*got))));
+            }
+            Some(Status::Unpacking) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(RichText::new("Unpacking…").size(theme::FONT_SM).color(TEXT_DIM));
+                });
+            }
+            _ => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(RichText::new("Looking for the latest version…").size(theme::FONT_SM).color(TEXT_DIM));
+                });
+            }
+        }
+    });
+}
+
+fn failure(ui: &mut Ui, e: &str, builtin: bool, actions: &mut Vec<Action>) {
     card(ui, DANGER, |ui| {
         ui.label(RichText::new(format!("{}  {e}", icon::WARNING_CIRCLE)).color(DANGER));
-        if in_flatpak() {
+        if in_flatpak() && !builtin {
             ui.label(RichText::new("In the Flatpak the agent runs on your system, which needs one-time permission:").size(theme::FONT_SM).color(TEXT_DIM));
             ui.label(RichText::new("flatpak override --user --talk-name=org.freedesktop.Flatpak pro.mtzd.MtzdVector").monospace().size(theme::FONT_SM).color(TEXT));
         }
         ui.horizontal(|ui| {
             if ui.button(format!("{}  Try again", icon::ARROW_CLOCKWISE)).clicked() {
-                actions.push(Action::Restart);
+                actions.push(if builtin && crate::acp::bundled::installed().is_none() { Action::Download } else { Action::Restart });
             }
             if ui.button(format!("{}  Agent settings…", icon::GEAR_SIX)).clicked() {
                 actions.push(Action::Setup);
@@ -488,18 +622,40 @@ fn failure(ui: &mut Ui, e: &str, actions: &mut Vec<Action>) {
     });
 }
 
-fn login(ui: &mut Ui, c: &Client, actions: &mut Vec<Action>) {
+fn login(ui: &mut Ui, c: &Client, st: &mut ChatUi, actions: &mut Vec<Action>) {
     card(ui, ACCENT, |ui| {
         ui.label(RichText::new(format!("{}  Log in to {}", icon::KEY, c.agent_name)).size(theme::FONT_LG).strong().color(TEXT));
-        ui.label(RichText::new("Claude uses your Claude Code login (your Claude subscription). If you haven't logged in yet, run `claude` in a terminal and type /login, then press Try again.").size(theme::FONT_SM).color(TEXT_DIM));
+        if let Some(l) = &st.login {
+            // Running: the browser has the login page.
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.label(RichText::new("Finish logging in in your browser…").size(theme::FONT_SM).color(TEXT));
+            });
+            if let Some(url) = l.url() {
+                ui.hyperlink_to(RichText::new(format!("{}  Open the login page", icon::ARROW_SQUARE_OUT)).size(theme::FONT_SM), url);
+            }
+            ui.label(RichText::new("If the page shows a code, paste it here:").size(theme::FONT_SM).color(TEXT_DIM));
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut st.login_code).desired_width(220.0).hint_text("Code"));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (ui.add_enabled(!st.login_code.trim().is_empty(), egui::Button::new("Send")).clicked() || enter) && !st.login_code.trim().is_empty() {
+                    actions.push(Action::LoginCode);
+                }
+                if ui.button("Cancel").clicked() {
+                    actions.push(Action::CancelLogin);
+                }
+            });
+            return;
+        }
+        ui.label(RichText::new("Log in with your Claude account: the button opens the login page in your browser.").size(theme::FONT_SM).color(TEXT_DIM));
         ui.horizontal_wrapped(|ui| {
-            for m in c.auth_methods.iter().filter(|m| m.kind == "agent") {
+            for m in &c.auth_methods {
                 let mut r = ui.button(&m.name);
                 if !m.description.is_empty() {
                     r = r.on_hover_text(&m.description);
                 }
                 if r.clicked() {
-                    actions.push(Action::Auth(m.id.clone()));
+                    actions.push(if m.kind == "terminal" { Action::Login(m.id.clone()) } else { Action::Auth(m.id.clone()) });
                 }
             }
             if ui.button(format!("{}  Try again", icon::ARROW_CLOCKWISE)).clicked() {

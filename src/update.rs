@@ -143,7 +143,7 @@ fn run(own: &str, exe: &Path, tx: &Sender<Status>) -> Result<Status, Failure> {
     Ok(Status::Ready(rel.tag))
 }
 
-fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+pub fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     let mut resp = ureq::get(url)
         .header("User-Agent", "mtzd-vector-updater")
         .header("Accept", "application/vnd.github+json")

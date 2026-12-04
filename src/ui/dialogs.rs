@@ -360,7 +360,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 ui.checkbox(&mut s.acp.enabled, "Agent window"),
                 "Agent window",
                 None,
-                "Chat with Claude (your Claude subscription, through Claude Code's login) or another ACP agent in a window here; it can see and edit the open document. Help › Agent opens it. Needs Node.js 22+",
+                "Chat with Claude (your Claude subscription, through Claude Code's login) or another ACP agent in a window here; it can see and edit the open document. Help › Agent opens it. The first time, it downloads Claude (about 250 MB)",
             );
         });
         widgets::prop_row(ui, "Units", |ui| {

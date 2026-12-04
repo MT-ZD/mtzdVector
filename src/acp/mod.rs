@@ -1,6 +1,7 @@
 //! ACP (Agent Client Protocol) client: chat with an agent (Claude through
-//! `@agentclientprotocol/claude-agent-acp`, which uses the user's Claude
-//! Code login and subscription) in the Agent window.
+//! `@agentclientprotocol/claude-agent-acp`, downloaded as a standalone
+//! executable by [`bundled`], with the user's Claude login and
+//! subscription) in the Agent window.
 //!
 //! Optional: off until switched on in Preferences (or Help › AI Agents);
 //! nothing is spawned before the window is opened. The agent gets this
@@ -10,6 +11,7 @@
 //! [`Client`] is the protocol (newline-delimited JSON-RPC 2.0, ACP v1),
 //! independent of the transport; [`process`] runs the agent and feeds it.
 
+pub mod bundled;
 pub mod process;
 
 use std::collections::HashMap;
@@ -17,19 +19,19 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: u64 = 1;
-/// Claude through the ACP adapter (needs Node.js 22+ and a Claude Code login).
-/// `npm exec` rather than `npx`: an old standalone `npx` (npm 5 era) earlier
-/// on PATH can't run packages this way and just prints its help.
-pub const DEFAULT_COMMAND: &str = "npm exec --yes --package=@agentclientprotocol/claude-agent-acp -- claude-agent-acp";
-/// The first default, replaced when settings load.
-const OLD_DEFAULT: &str = "npx -y @agentclientprotocol/claude-agent-acp";
+/// No command: the built-in Claude agent ([`bundled`], downloaded on first
+/// use; no Node.js or terminal needed).
+pub const DEFAULT_COMMAND: &str = "";
+/// Earlier defaults (through Node.js), replaced when settings load.
+const OLD_DEFAULTS: [&str; 2] = ["npx -y @agentclientprotocol/claude-agent-acp", "npm exec --yes --package=@agentclientprotocol/claude-agent-acp -- claude-agent-acp"];
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AcpSettings {
     /// The Agent window is offered at all.
     pub enabled: bool,
-    /// The agent's command line (`npx -y …`, or any ACP agent).
+    /// The agent's command line (any ACP agent); empty for the built-in
+    /// Claude agent.
     pub command: String,
     /// Give the agent this app's MCP tools (see and edit the open document).
     pub canvas_tools: bool,
@@ -70,9 +72,14 @@ impl Default for AcpSettings {
 impl AcpSettings {
     /// Settings saved with an older default get the current one.
     pub fn migrate(&mut self) {
-        if self.command.trim() == OLD_DEFAULT {
+        if OLD_DEFAULTS.contains(&self.command.trim()) {
             self.command = DEFAULT_COMMAND.into();
         }
+    }
+
+    /// The built-in Claude agent rather than a command of the user's.
+    pub fn builtin(&self) -> bool {
+        self.command.trim().is_empty()
     }
 }
 
@@ -186,6 +193,8 @@ pub struct AuthMethod {
     pub description: String,
     /// "agent" (call `authenticate`) or "terminal" (run the agent with args).
     pub kind: String,
+    /// For "terminal": the arguments to run the agent's own command with.
+    pub args: Vec<String>,
 }
 
 /// A select setting the agent offers: mode, model, effort….
@@ -284,9 +293,13 @@ impl Client {
 
     /// Begin the handshake.
     pub fn start(&mut self) {
+        // `auth.terminal`: logins run the agent's command with the method's
+        // args, which the Agent window does in the background (a browser
+        // login, no terminal).
         let caps = json!({
             "fs": {"readTextFile": false, "writeTextFile": false},
             "terminal": false,
+            "auth": {"terminal": true},
         });
         self.request(
             "initialize",
@@ -400,6 +413,7 @@ impl Client {
                                 name: str_of(&m["name"]),
                                 description: str_of(&m["description"]),
                                 kind: m["type"].as_str().unwrap_or("agent").to_string(),
+                                args: m["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
                             })
                             .collect()
                     })

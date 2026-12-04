@@ -68,32 +68,56 @@ impl App {
         self.doc.member_of(b).map(|a| a.id)
     }
 
-    /// After shapes moved on the canvas: those now over another artboard
-    /// (`artboard_under`) belong to it and go to the top of its stack (or of
-    /// the canvas when they left every artboard), like dropping a layer into
-    /// a Figma frame. `before` holds each moved shape's id and
-    /// `artboard_under` before the move.
-    pub fn rehome(&mut self, before: &[(u64, Option<u64>)]) {
-        let mut changed: Vec<(u64, Option<u64>)> = Vec::new();
-        for &(id, was) in before {
-            let Some(s) = self.doc.get(id).cloned() else { continue };
-            if self.doc.index_of(id).is_none() {
-                continue; // not top-level
-            }
-            let now = self.artboard_under(&s);
-            if now != was {
-                changed.push((id, now));
+    /// Where moved shapes land: the artboard the moved selection overlaps,
+    /// by any amount. Over several, the one under the cursor (`at`) wins, or
+    /// without it the one overlapping most. None: over no artboard.
+    pub fn drop_target(&mut self, ids: &[u64], at: Option<Point>) -> Option<u64> {
+        let mut b: Option<Rect> = None;
+        for id in ids {
+            let Some(s) = self.doc.get(*id).cloned() else { continue };
+            if let Some(r) = self.cache.update(&s, &mut self.fonts).bounds {
+                b = crate::geom::union_rect(b, r);
             }
         }
+        let b = b?;
+        let overlap = |a: &Artboard| {
+            let i = a.rect().intersect(b);
+            if i.width() >= 0.0 && i.height() >= 0.0 && (i.area() > 0.0 || b.area() == 0.0) { Some(i.area()) } else { None }
+        };
+        let hits: Vec<(&Artboard, f64)> = self.doc.artboards.iter().filter_map(|a| overlap(a).map(|o| (a, o))).collect();
+        if let Some(p) = at
+            && hits.len() > 1
+            && let Some((a, _)) = hits.iter().rev().find(|(a, _)| a.rect().contains(p))
+        {
+            return Some(a.id);
+        }
+        hits.iter().rev().max_by(|x, y| x.1.total_cmp(&y.1)).map(|(a, _)| a.id)
+    }
+
+    /// After shapes moved on the canvas: they belong to the artboard the
+    /// moved selection now overlaps (`drop_target`, `at` the cursor) and go
+    /// to the top of its stack (or of the canvas when they left every
+    /// artboard), like dropping a layer into a Figma frame. `before` holds
+    /// each moved shape's id and `member_of` before the move.
+    pub fn rehome(&mut self, before: &[(u64, Option<u64>)], at: Option<Point>) {
+        let top_level: Vec<u64> = before.iter().map(|b| b.0).filter(|id| self.doc.index_of(*id).is_some()).collect();
+        if top_level.is_empty() {
+            return;
+        }
+        let now = self.drop_target(&top_level, at);
+        let changed: Vec<(u64, Option<u64>)> = before.iter().filter(|(id, was)| top_level.contains(id) && *was != now).map(|&(id, _)| (id, now)).collect();
         if changed.is_empty() {
             return;
         }
-        for &(id, _) in &changed {
-            // Where it's dropped now decides, not where the Layers panel put it.
+        for &(id, now) in &changed {
+            // Where it's dropped decides. Pinned when its centre is elsewhere
+            // (it only overhangs the artboard).
+            let Some(s) = self.doc.get(id).cloned() else { continue };
+            let home = (self.artboard_under(&s) != now).then(|| now.unwrap_or(crate::document::NO_ARTBOARD));
             if let Some(s) = self.doc.get_mut(id)
-                && s.home.is_some()
+                && s.home != home
             {
-                s.home = None;
+                s.home = home;
             }
         }
         let moving: Vec<u64> = changed.iter().map(|c| c.0).collect();

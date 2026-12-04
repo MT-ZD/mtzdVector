@@ -48,11 +48,18 @@ fn handshake_login_and_session() {
     assert_eq!(init["method"], "initialize");
     assert_eq!(init["params"]["protocolVersion"], 1);
     assert_eq!(init["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+    // Logins the agent runs itself (a browser login, in the background).
+    assert_eq!(init["params"]["clientCapabilities"]["auth"]["terminal"], true);
     reply(
         &mut c,
         &sent,
-        json!({"protocolVersion": 1, "agentInfo": {"name": "claude-agent-acp", "title": "Claude"}, "agentCapabilities": {"promptCapabilities": {"image": true}}, "authMethods": [{"id": "claude-login", "name": "Log in with Claude"}]}),
+        json!({"protocolVersion": 1, "agentInfo": {"name": "claude-agent-acp", "title": "Claude"}, "agentCapabilities": {"promptCapabilities": {"image": true}}, "authMethods": [
+            {"id": "claude-login", "name": "Log in with Claude"},
+            {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal", "args": ["--cli", "auth", "login", "--claudeai"]},
+        ]}),
     );
+    assert_eq!(c.auth_methods[1].kind, "terminal");
+    assert_eq!(c.auth_methods[1].args, ["--cli", "auth", "login", "--claudeai"]);
     assert_eq!(c.agent_name, "Claude");
     assert!(c.images);
     let new = last(&sent);
@@ -213,11 +220,14 @@ fn unsupported_requests_get_errors() {
 
 #[test]
 fn command_lines_split_like_a_shell() {
-    assert_eq!(split_command(DEFAULT_COMMAND), ["npm", "exec", "--yes", "--package=@agentclientprotocol/claude-agent-acp", "--", "claude-agent-acp"]);
-    // Settings saved with the first default move to the current one; custom ones stay.
-    let mut s = AcpSettings { command: OLD_DEFAULT.into(), ..Default::default() };
-    s.migrate();
-    assert_eq!(s.command, DEFAULT_COMMAND);
+    // The default is the built-in agent; settings saved with the earlier
+    // (Node.js) defaults move to it; custom ones stay.
+    assert!(AcpSettings::default().builtin());
+    for old in OLD_DEFAULTS {
+        let mut s = AcpSettings { command: old.into(), ..Default::default() };
+        s.migrate();
+        assert!(s.builtin(), "{old}");
+    }
     let mut s = AcpSettings { command: "npx -y something-else".into(), ..Default::default() };
     s.migrate();
     assert_eq!(s.command, "npx -y something-else");
@@ -341,4 +351,37 @@ fn a_lost_conversation_starts_a_new_one() {
     c.start();
     reply(&mut c, &sent, json!({"protocolVersion": 1}));
     assert_eq!(last(&sent)["method"], "session/new");
+}
+
+/// A login run in the background: its link is found, a pasted code reaches
+/// it, and its end is noticed.
+#[cfg(unix)]
+#[test]
+fn background_login_shows_its_link_and_takes_a_code() {
+    use crate::acp::process::Login;
+    let script = "echo 'Opening browser... If it did not open, visit: https://claude.ai/oauth/authorize?code=true&x=1'; read code; echo \"got $code\"; [ \"$code\" = abc123 ]";
+    let words: Vec<String> = ["sh", "-c", script].iter().map(|s| s.to_string()).collect();
+    let mut l = Login::spawn(&words, &std::env::temp_dir(), || {}).unwrap();
+    let wait = |l: &mut Login, done: &dyn Fn(&Login) -> bool| {
+        for _ in 0..200 {
+            l.poll();
+            if done(l) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out: {:?}", l.output);
+    };
+    wait(&mut l, &|l| l.url().is_some());
+    assert_eq!(l.url().as_deref(), Some("https://claude.ai/oauth/authorize?code=true&x=1"));
+    assert!(l.finished.is_none());
+    l.send("  abc123 ");
+    wait(&mut l, &|l| l.finished.is_some());
+    assert_eq!(l.finished, Some(Ok(())));
+    assert!(l.output.iter().any(|o| o == "got abc123"));
+    // A failed one says why.
+    let words: Vec<String> = ["sh", "-c", "echo 'Login failed: denied' >&2; exit 3"].iter().map(|s| s.to_string()).collect();
+    let mut l = Login::spawn(&words, &std::env::temp_dir(), || {}).unwrap();
+    wait(&mut l, &|l| l.finished.is_some());
+    assert!(matches!(&l.finished, Some(Err(e)) if e.contains("denied")), "{:?}", l.finished);
 }

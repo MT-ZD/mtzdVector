@@ -671,10 +671,10 @@ mod app_tests {
         assert!(json.contains("\"home\""), "{json}");
         let before = vec![(loose, None)];
         app.translate_ids(&[loose], kurbo::Vec2::new(50.0, 0.0));
-        app.rehome(&before);
+        app.rehome(&before, None);
         assert_eq!(member(&mut app, loose), Some(a));
         app.translate_ids(&[loose], kurbo::Vec2::new(-1950.0, 100.0));
-        app.rehome(&before);
+        app.rehome(&before, None);
         assert_eq!(app.doc.get(loose).unwrap().home, None);
         assert_eq!(member(&mut app, loose), Some(a));
     }
@@ -965,6 +965,43 @@ mod app_tests {
     }
 
     #[test]
+    fn moved_shapes_join_the_artboard_they_overlap() {
+        let mut app = App::new(egui::Context::default(), None);
+        app.doc.set_size(400.0, 300.0);
+        let a = app.doc.primary().id;
+        let b = app.doc.add_artboard(kurbo::Rect::new(500.0, 0.0, 900.0, 300.0), None);
+        let mut s = Shape::new(ShapeKind::Rect { w: 20.0, h: 20.0, radii: [0.0; 4] });
+        s.transform = Affine::translate((1000.0, 10.0));
+        let id = app.doc.add_shape(s);
+        let shape = |app: &App| app.doc.get(id).unwrap().clone();
+        assert_eq!(app.member_of(&shape(&app)), None);
+        // Overhanging A by 5 px (its centre is outside): it joins A, pinned.
+        app.translate_ids(&[id], kurbo::Vec2::new(395.0 - 1000.0, 0.0));
+        app.rehome(&[(id, None)], Some(kurbo::Point::new(398.0, 20.0)));
+        assert_eq!(app.member_of(&shape(&app)), Some(a));
+        assert_eq!(shape(&app).home, Some(a));
+        // Spanning both (30 px on A, 20 on B): the cursor decides…
+        let mut wide = Shape::new(ShapeKind::Rect { w: 150.0, h: 20.0, radii: [0.0; 4] });
+        wide.transform = Affine::translate((370.0, 50.0));
+        let w = app.doc.add_shape(wide);
+        app.rehome(&[(w, None)], Some(kurbo::Point::new(510.0, 60.0)));
+        assert_eq!(app.member_of(&app.doc.get(w).unwrap().clone()), Some(b));
+        // …or, without one over either, the larger overlap.
+        app.rehome(&[(w, Some(b))], Some(kurbo::Point::new(450.0, 60.0)));
+        assert_eq!(app.member_of(&app.doc.get(w).unwrap().clone()), Some(a));
+        // Inside an artboard: plain membership, no pin.
+        app.translate_ids(&[id], kurbo::Vec2::new(-200.0, 0.0));
+        app.rehome(&[(id, Some(a))], None);
+        app.translate_ids(&[id], kurbo::Vec2::new(400.0, 0.0));
+        app.rehome(&[(id, Some(a))], Some(kurbo::Point::new(600.0, 20.0)));
+        assert_eq!((app.member_of(&shape(&app)), shape(&app).home), (Some(b), None));
+        // Over no artboard: out of them all.
+        app.translate_ids(&[id], kurbo::Vec2::new(500.0, 0.0));
+        app.rehome(&[(id, Some(b))], Some(kurbo::Point::new(1100.0, 20.0)));
+        assert_eq!((app.member_of(&shape(&app)), shape(&app).home), (None, None));
+    }
+
+    #[test]
     fn artboard_paste_rehome_and_snap() {
         use crate::platform::clipboard::{self, ClipContent};
         let mut app = App::new(egui::Context::default(), None);
@@ -996,7 +1033,7 @@ mod app_tests {
         // Dragging a shape from A into B puts it on top of B's stack.
         app.translate_ids(&[id], kurbo::Vec2::new(600.0, 200.0));
         app.doc.move_to_index(id, 0);
-        app.rehome(&[(id, Some(a))]);
+        app.rehome(&[(id, Some(a))], None);
         let (zi, zo) = (app.doc.index_of(id).unwrap(), app.doc.index_of(other).unwrap());
         assert!(zi > zo, "moved above B's artwork ({zi} vs {zo})");
         // Restacking next to a sibling.

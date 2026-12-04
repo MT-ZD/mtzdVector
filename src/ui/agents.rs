@@ -146,7 +146,7 @@ fn agent_window(app: &mut App, ui: &mut Ui, w: f32) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new("Chat with Claude here").size(theme::FONT_LG).strong().color(TEXT));
-                ui.label(RichText::new("Uses your Claude subscription through Claude Code's login (ACP). Needs Node.js 22+.").size(theme::FONT_SM).color(TEXT_DIM));
+                ui.label(RichText::new("Uses your Claude subscription. Claude is downloaded the first time (about 250 MB) and logs in through your browser.").size(theme::FONT_SM).color(TEXT_DIM));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if s.enabled && small_button(ui, "Open", true, true).clicked() {
@@ -161,9 +161,13 @@ fn agent_window(app: &mut App, ui: &mut Ui, w: f32) {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Command").size(theme::FONT_SM).color(TEXT_DIM));
-            let r = ui.add(egui::TextEdit::singleline(&mut s.command).font(egui::TextStyle::Monospace).desired_width(w - 190.0));
-            super::widgets::tip_long(r, "Agent command", None, "Any ACP agent works (Gemini CLI: `gemini --experimental-acp`). Changes apply to the next chat");
+            ui.label(RichText::new("Agent").size(theme::FONT_SM).color(TEXT_DIM));
+            let hint = match crate::acp::bundled::installed() {
+                Some(i) => format!("Claude, built in ({})", i.version),
+                None => "Claude, built in (downloaded when first used)".to_string(),
+            };
+            let r = ui.add(egui::TextEdit::singleline(&mut s.command).font(egui::TextStyle::Monospace).hint_text(hint).desired_width(w - 190.0));
+            super::widgets::tip_long(r, "Agent command", None, "Empty: the built-in Claude agent. Or the command of any ACP agent (Gemini CLI: `gemini --experimental-acp`). Changes apply to the next chat");
             if ui.add_enabled(s.command != crate::acp::DEFAULT_COMMAND, egui::Button::new("Reset")).clicked() {
                 s.command = crate::acp::DEFAULT_COMMAND.into();
             }

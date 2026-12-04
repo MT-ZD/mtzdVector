@@ -1133,8 +1133,8 @@ impl App {
             Drag::Move { originals, .. } if self.dragging => {
                 let ids: Vec<u64> = originals.iter().map(|s| s.id).collect();
                 if !self.layout_drop(&ids, p) {
-                    let before: Vec<(u64, Option<u64>)> = originals.iter().map(|s| (s.id, self.artboard_under(s))).collect();
-                    self.rehome(&before);
+                    let before: Vec<(u64, Option<u64>)> = originals.iter().map(|s| (s.id, self.member_of(s))).collect();
+                    self.rehome(&before, Some(p));
                 }
             }
             Drag::Builder { marked, mode } => {
