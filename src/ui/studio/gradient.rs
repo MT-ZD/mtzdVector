@@ -129,7 +129,7 @@ pub fn editor(app: &mut crate::app::App, ui: &mut Ui, g: &mut Gradient) {
                     g.stops[sel].color = c;
                 }
             }
-            None => {}
+            Some(super::design::WellAction::Pick) | None => {}
         }
     }
     let grabbing = sresp.dragged() && ui.data(|d| d.get_temp::<bool>(grab_key).unwrap_or(false));

@@ -909,14 +909,25 @@ pub fn paint_row(app: &mut App, ui: &mut Ui, key: &str, paint: WellPaint, label:
                     resp.context_menu(|ui| action = well_menu(ui, clip.as_ref()));
                 }
                 widgets::tip(r, if open { "Close colour editor · right-click to copy or paste" } else { "Edit colour · right-click to copy or paste" }, None);
+                let picking = app.ui.pick_into == Some(well_pick_id(key));
+                let e = widgets::mini_icon(ui, icon::EYEDROPPER, if picking { ACCENT } else { theme::TEXT_DIM });
+                if widgets::tip(e, "Pick this colour from the canvas", None).clicked() {
+                    action = Some(WellAction::Pick);
+                }
             });
         });
     });
     if tint != theme::BG_INPUT {
         ui.painter().set(bg, egui::Shape::rect_filled(row.response.rect.expand2(vec2(4.0, 1.0)), theme::radius(), tint));
     }
-    if let Some(a) = action {
-        app.ui.well_action = Some((key.to_string(), a));
+    match action {
+        Some(WellAction::Pick) => {
+            app.set_tool(crate::app::Tool::Eyedropper);
+            app.ui.pick_into = Some(well_pick_id(key));
+            app.notify("Click the canvas to pick the colour · Esc cancels");
+        }
+        Some(a) => app.ui.well_action = Some((key.to_string(), a)),
+        None => {}
     }
     if toggle {
         open = !open;
@@ -936,6 +947,13 @@ pub fn paint_row(app: &mut App, ui: &mut Ui, key: &str, paint: WellPaint, label:
 pub enum WellAction {
     Copy,
     Paste,
+    /// The eyedropper, for this well.
+    Pick,
+}
+
+/// What the eyedropper reports back to when a well's own button started it.
+fn well_pick_id(key: &str) -> egui::Id {
+    egui::Id::new(("well-pick", key))
 }
 
 /// What a colour well edits, for copy / paste.
@@ -981,12 +999,28 @@ pub fn well_menu(ui: &mut Ui, clip: Option<&crate::document::Paint>) -> Option<W
 /// `key` (see [`paint_row`]). True when the paint changed (a paste).
 pub fn well_clipboard(app: &mut App, ui: &Ui, key: &str, target: PaintRef) -> bool {
     use crate::document::Paint;
+    // Picked with the row's eyedropper: a solid colour (its opacity kept).
+    if let Some((id, c)) = app.ui.picked
+        && id == well_pick_id(key)
+    {
+        app.ui.picked = None;
+        match target {
+            PaintRef::Color(t) => *t = c.with_alpha(t.a),
+            PaintRef::Paint(t) => *t = Paint::Solid(c.with_alpha(t.representative().map_or(1.0, |r| r.a))),
+            PaintRef::Ring(t, g) => {
+                *t = c.with_alpha(t.a);
+                *g = None;
+            }
+        }
+        return true;
+    }
     let Some((k, action)) = app.ui.well_action.clone() else { return false };
     if k != key {
         return false;
     }
     app.ui.well_action = None;
     match action {
+        WellAction::Pick => false,
         WellAction::Copy => {
             let p = match target {
                 PaintRef::Color(c) => Paint::Solid(*c),
