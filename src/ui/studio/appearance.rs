@@ -319,6 +319,24 @@ fn geometry_stack(app: &mut App, ui: &mut Ui, p: &mut Shape) {
                             widgets::segmented_width(ui, &mut step.align, &[(A::Outside, "Outside"), (A::Center, "Center"), (A::Inside, "Inside")], ui.available_width());
                         });
                     });
+                    // Holes the outline leaves inside (gaps it doesn't close).
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let mut on = step.fill_holes.is_some();
+                        let r = widgets::icon_toggle(ui, &mut on, icon::PAINT_BUCKET);
+                        if widgets::tip_long(r, "Fill holes", None, "Fill the holes left inside the outline (gaps between parts it doesn't close up) in its paint. Set the largest hole to fill, or 0 for any size.").changed() {
+                            step.fill_holes = on.then_some(0.0);
+                        }
+                        if let Some(max) = &mut step.fill_holes {
+                            ui.label(egui::RichText::new("Fill holes up to").size(theme::FONT_SM).color(TEXT_DIM));
+                            widgets::tip(widgets::num_field(ui, "", max, Num::px().range(0.0, 100000.0).speed(1.0), 76.0), "Largest hole filled, across (0 = any size)", None);
+                            if *max <= 0.0 {
+                                ui.label(egui::RichText::new("any size").size(theme::FONT_SM).color(theme::TEXT_FAINT));
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("Fill holes").size(theme::FONT_SM).color(theme::TEXT_FAINT));
+                        }
+                    });
                     ui.add_space(2.0);
                     super::design::well_clipboard(app, ui, &key, super::design::PaintRef::Ring(&mut step.color, &mut step.gradient));
                     if open {

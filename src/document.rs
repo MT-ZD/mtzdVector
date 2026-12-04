@@ -2039,11 +2039,15 @@ pub struct OutlineStep {
     /// used when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<Gradient>,
+    /// Fill the holes left inside the outline (gaps between parts it
+    /// doesn't close up) up to this size (px across; 0 = any size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_holes: Option<f64>,
 }
 
 impl OutlineStep {
     pub fn new(color: Rgba, width: f64) -> Self {
-        OutlineStep { color, width, align: OutlineAlign::Outside, join: LineJoin::Round, gradient: None }
+        OutlineStep { color, width, align: OutlineAlign::Outside, join: LineJoin::Round, gradient: None, fill_holes: None }
     }
 
     pub fn paint(&self) -> Paint {

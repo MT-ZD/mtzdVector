@@ -219,6 +219,9 @@ enum Shade {
 pub struct CachedShape {
     pub rev: u64,
     font_gen: u64,
+    /// Drawn with older outline rings while new ones are worked out in the
+    /// background: rebuilt once `geo_memo::generation` moves past this.
+    stale_gen: Option<u64>,
     pub doc_path: Arc<BezPath>,
     pub bounds: Option<Rect>,
     pub text: Option<Arc<TextLayout>>,
@@ -315,7 +318,29 @@ pub fn outline_rings(shape: &Shape, path: &BezPath, fonts: &mut FontManager) -> 
 
 /// What a group visibly covers: its descendants' fills and strokes.
 pub fn group_area(shape: &Shape, fonts: &mut FontManager) -> crate::boolean::Polys {
-    (*silhouette(shape, fonts).1).clone()
+    let (_, area, at) = silhouette(shape, fonts);
+    shift_polys(&area, at)
+}
+
+/// Effect geometry is worked out relative to an anchor (the first point of
+/// the outline, a group's first child's), and memoised by keys that hash
+/// coordinates relative to it: a moved shape, or a whole moved group, reuses
+/// its rings and only shifts them. (memo key, area relative to the anchor, anchor)
+pub type RelArea = (u64, Arc<crate::boolean::Polys>, kurbo::Vec2);
+
+/// Where relative geometry of `path` is measured from.
+fn path_anchor(path: &BezPath) -> kurbo::Vec2 {
+    match path.elements().first() {
+        Some(kurbo::PathEl::MoveTo(p)) => p.to_vec2(),
+        _ => kurbo::Vec2::ZERO,
+    }
+}
+
+pub fn shift_polys(p: &crate::boolean::Polys, d: kurbo::Vec2) -> crate::boolean::Polys {
+    if d == kurbo::Vec2::ZERO {
+        return p.clone();
+    }
+    p.iter().map(|c| c.iter().map(|q| [q[0] + d.x, q[1] + d.y]).collect()).collect()
 }
 
 /// The stroke's geometry only (its colour doesn't change any area).
@@ -333,7 +358,7 @@ fn stroke_geometry_key(k: crate::geo_memo::Key, st: Option<&document::Stroke>) -
 /// What a shape visibly covers, with its memo key: its fill and stroke and
 /// its outline rings / extrusion (for groups, all of that of its visible
 /// children).
-pub fn silhouette(shape: &Shape, fonts: &mut FontManager) -> (u64, Arc<crate::boolean::Polys>) {
+pub fn silhouette(shape: &Shape, fonts: &mut FontManager) -> RelArea {
     silhouette_with(shape, fonts, true)
 }
 
@@ -349,18 +374,21 @@ fn memo_outline(shape: &Shape, fonts: &mut FontManager) -> Arc<BezPath> {
 }
 
 /// [`silhouette`]; a group's own rings only with `own_rings`.
-fn silhouette_with(shape: &Shape, fonts: &mut FontManager, own_rings: bool) -> (u64, Arc<crate::boolean::Polys>) {
+fn silhouette_with(shape: &Shape, fonts: &mut FontManager, own_rings: bool) -> RelArea {
     use crate::boolean::{self, BoolOp};
     use crate::geo_memo::{self, Key};
     if let Some(children) = shape.kind.children().filter(|_| matches!(shape.kind, ShapeKind::Group { .. })) {
-        let parts: Vec<(u64, Arc<boolean::Polys>)> = children.iter().filter(|c| c.visible).map(|c| silhouette(c, fonts)).collect();
+        let parts: Vec<RelArea> = children.iter().filter(|c| c.visible).map(|c| silhouette(c, fonts)).collect();
+        // From the first child's anchor: where the others sit counts, not where all are.
+        let at = parts.first().map_or(kurbo::Vec2::ZERO, |p| p.2);
         let mut key = Key::new("group-area");
-        for (k, _) in &parts {
-            key = key.u64(*k);
+        for (k, _, a) in &parts {
+            key = key.u64(*k).vec(*a - at);
         }
         let mut key = key.finish();
         let mut area = geo_memo::area(key, || {
-            let refs: Vec<&boolean::Polys> = parts.iter().map(|(_, a)| a.as_ref()).collect();
+            let shifted: Vec<boolean::Polys> = parts.iter().map(|(_, p, a)| shift_polys(p, *a - at)).collect();
+            let refs: Vec<&boolean::Polys> = shifted.iter().collect();
             boolean::union_many(&refs)
         });
         // The group's own rings wrap it too.
@@ -368,9 +396,11 @@ fn silhouette_with(shape: &Shape, fonts: &mut FontManager, own_rings: bool) -> (
             let (k, a) = ring_chain(shape, &BezPath::new(), key, area, fonts);
             (key, area) = (k, a.last().map(|s| Arc::new(s.1.0.clone())).unwrap_or_else(|| Arc::new(Vec::new())));
         }
-        return (key, area);
+        return (key, area, at);
     }
     let path = memo_outline(shape, fonts);
+    let at = path_anchor(&path);
+    let path = kurbo::Affine::translate(-at) * (*path).clone();
     let path: &BezPath = &path;
     let stroke = shape.stroke.as_ref().filter(|s| s.width > 0.0);
     let filled = shape.fill.is_some() || !shape.fills.is_empty();
@@ -379,7 +409,7 @@ fn silhouette_with(shape: &Shape, fonts: &mut FontManager, own_rings: bool) -> (
         let (base_key, base) = leaf_base(shape, path);
         let (key, steps) = ring_chain(shape, path, base_key, base.clone(), fonts);
         let outer = steps.last().map(|s| Arc::new(s.1.0.clone())).unwrap_or(base);
-        return (Key::new("leaf-area-rings").u64(key).finish(), outer);
+        return (Key::new("leaf-area-rings").u64(key).finish(), outer, at);
     }
     let key = stroke_geometry_key(Key::new("leaf-area").path(path).u64(shape.fill_rule as u64).u64(filled as u64), stroke).finish();
     let area = geo_memo::area(key, || {
@@ -393,7 +423,7 @@ fn silhouette_with(shape: &Shape, fonts: &mut FontManager, own_rings: bool) -> (
         }
         a
     });
-    (key, area)
+    (key, area, at)
 }
 
 /// A leaf's outline and stroke as one area (where its rings start).
@@ -422,15 +452,73 @@ pub fn ring_bounds(shape: &Shape, ring: &BezPath) -> Rect {
     geom::path_bounds(&(shape.transform.inverse() * ring.clone())).unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0))
 }
 
+/// An outline step's area and ring with the holes inside the area (up to
+/// `max` across; 0 = any) filled: by the ring, so in the outline's paint.
+/// Islands inside a hole stay as they are.
+fn fill_holes(outer: crate::boolean::Polys, ring: crate::boolean::Polys, max: Option<f64>) -> (crate::boolean::Polys, crate::boolean::Polys) {
+    use crate::boolean::{self, BoolOp};
+    let Some(max) = max else { return (outer, ring) };
+    // Holes wind the other way from outer contours (the largest is one).
+    let Some(sign) = outer.iter().map(|c| geom::poly_area(c)).max_by(|a, b| a.abs().total_cmp(&b.abs())).map(f64::signum) else {
+        return (outer, ring);
+    };
+    let small = |c: &Vec<[f64; 2]>| {
+        let (lo, hi) = c.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), q| ([lo[0].min(q[0]), lo[1].min(q[1])], [hi[0].max(q[0]), hi[1].max(q[1])]));
+        max <= 0.0 || (hi[0] - lo[0]).max(hi[1] - lo[1]) <= max
+    };
+    let holes: boolean::Polys = outer.iter().filter(|c| geom::poly_area(c) * sign < 0.0 && small(c)).cloned().collect();
+    if holes.is_empty() {
+        return (outer, ring);
+    }
+    let patch = boolean::op(&holes, &outer, BoolOp::Subtract);
+    (boolean::op(&outer, &patch, BoolOp::Union), boolean::op(&ring, &patch, BoolOp::Union))
+}
+
 /// One computed step of the outline / extrusion stack: its memo key, the
 /// area after it and its ring, which step, and whether it paints over.
 type ChainStep = (u64, crate::geo_memo::StepGeo, document::GeoStep, bool);
 
+/// The memo key of each geometry step of `shape`, chained from `base_key`.
+fn step_key(shape: &Shape, st: document::GeoStep, key: u64) -> u64 {
+    use crate::geo_memo::Key;
+    match st {
+        document::GeoStep::Outline(i) => {
+            let step = &shape.outlines[i];
+            let k = Key::new("outline").u64(key).f64(step.width.max(0.0)).u64(step.align as u64).u64(step.join as u64);
+            match step.fill_holes {
+                Some(max) => k.str("fill-holes").f64(max).finish(),
+                None => k.finish(),
+            }
+        }
+        document::GeoStep::Extrude => {
+            let ex = shape.extrude.as_ref().unwrap();
+            Key::new("extrude").u64(key).f64(ex.dx).f64(ex.dy).finish()
+        }
+    }
+}
+
+/// [`ring_chain_now`], from the background while the canvas draws (see
+/// `geo_memo::chain`): an edit inside a big group with outlines doesn't wait
+/// for its rings.
+fn ring_chain(shape: &Shape, path: &BezPath, base_key: u64, base: Arc<crate::boolean::Polys>, _fonts: &mut FontManager) -> (u64, Vec<ChainStep>) {
+    let key = shape.geometry_steps().into_iter().fold(base_key, |k, st| step_key(shape, st, k));
+    // What the steps read: no children, no fills.
+    let mut owned = Shape::new(match shape.kind {
+        ShapeKind::Group { .. } => ShapeKind::Group { children: Vec::new() },
+        _ => ShapeKind::Path(Default::default()),
+    });
+    owned.stroke = shape.stroke.clone();
+    owned.outlines = shape.outlines.clone();
+    owned.extrude = shape.extrude.clone();
+    let path = path.clone();
+    let c = crate::geo_memo::chain(shape.id, key, move || Arc::new(ring_chain_now(&owned, &path, base_key, base)));
+    (c.0, c.1.clone())
+}
+
 /// The outline / extrusion stack applied to `base` (memoised per step: a
 /// step is only recomputed when it or one before it changes shape).
-fn ring_chain(shape: &Shape, path: &BezPath, base_key: u64, base: Arc<crate::boolean::Polys>, _fonts: &mut FontManager) -> (u64, Vec<ChainStep>) {
+fn ring_chain_now(shape: &Shape, path: &BezPath, base_key: u64, base: Arc<crate::boolean::Polys>) -> (u64, Vec<ChainStep>) {
     use crate::boolean::{self, BoolOp};
-    use crate::geo_memo::Key;
     use document::OutlineAlign;
     let group = matches!(shape.kind, ShapeKind::Group { .. });
     let (path, sr) = if group {
@@ -457,7 +545,7 @@ fn ring_chain(shape: &Shape, path: &BezPath, base_key: u64, base: Arc<crate::boo
                 let w = step.width.max(0.0);
                 let join = step.join;
                 let exact = !swept && exact_join.is_none_or(|j| j == join);
-                key = Key::new("outline").u64(key).f64(w).u64(step.align as u64).u64(join as u64).finish();
+                key = step_key(shape, st, key);
                 let (acc0, cur) = (acc, inner.clone());
                 let grow = |d: f64| {
                     if exact {
@@ -477,25 +565,26 @@ fn ring_chain(shape: &Shape, path: &BezPath, base_key: u64, base: Arc<crate::boo
                     }
                     exact_join = Some(join);
                 }
+                let holes = step.fill_holes;
                 match step.align {
                     OutlineAlign::Outside => {
                         acc += w;
                         (crate::geo_memo::step(key, || {
                             let outer = grow(w);
                             let ring = boolean::op(&outer, &cur, BoolOp::Subtract);
-                            (outer, ring)
+                            fill_holes(outer, ring, holes)
                         }), false)
                     }
                     OutlineAlign::Inside => (crate::geo_memo::step(key, || {
                         let ring = boolean::op(&cur, &boolean::offset_polys_join(&cur, -w, join), BoolOp::Subtract);
-                        ((*cur).clone(), ring)
+                        fill_holes((*cur).clone(), ring, holes)
                     }), true),
                     OutlineAlign::Center => {
                         acc += w / 2.0;
                         (crate::geo_memo::step(key, || {
                             let outer = grow(w / 2.0);
                             let ring = boolean::op(&outer, &boolean::offset_polys_join(&cur, -w / 2.0, join), BoolOp::Subtract);
-                            (outer, ring)
+                            fill_holes(outer, ring, holes)
                         }), true)
                     }
                 }
@@ -503,7 +592,7 @@ fn ring_chain(shape: &Shape, path: &BezPath, base_key: u64, base: Arc<crate::boo
             document::GeoStep::Extrude => {
                 let ex = shape.extrude.as_ref().unwrap();
                 swept = true;
-                key = Key::new("extrude").u64(key).f64(ex.dx).f64(ex.dy).finish();
+                key = step_key(shape, st, key);
                 let cur = inner.clone();
                 (crate::geo_memo::step(key, || {
                     let outer = boolean::sweep(&cur, ex.dx, ex.dy);
@@ -523,13 +612,21 @@ fn rings_of(shape: &Shape, path: &BezPath, clip: Option<&crate::boolean::Polys>,
     if !shape.has_rings() {
         return (Rings::default(), None);
     }
-    let (base_key, base) = if matches!(shape.kind, ShapeKind::Group { .. }) {
+    // Worked out relative to an anchor (see `RelArea`), shifted back here.
+    let (base_key, base, at, rel) = if matches!(shape.kind, ShapeKind::Group { .. }) {
         // Around everything the group shows (children's effects included).
-        silhouette_with(shape, fonts, false)
+        let (k, b, at) = silhouette_with(shape, fonts, false);
+        (k, b, at, BezPath::new())
     } else {
-        leaf_base(shape, path)
+        let at = path_anchor(path);
+        let rel = kurbo::Affine::translate(-at) * path.clone();
+        let (k, b) = leaf_base(shape, &rel);
+        (k, b, at, rel)
     };
-    let (_, chain) = ring_chain(shape, path, base_key, base.clone(), fonts);
+    let (_, chain) = ring_chain(shape, &rel, base_key, base.clone(), fonts);
+    let clip = clip.map(|c| shift_polys(c, -at));
+    let clip = clip.as_ref();
+    let back = kurbo::Affine::translate(at);
     let mut under: Vec<(BezPath, Paint, document::GeoStep)> = Vec::new();
     let mut over: Vec<(BezPath, Paint, document::GeoStep)> = Vec::new();
     for (_, geo, st, on_top) in &chain {
@@ -537,10 +634,11 @@ fn rings_of(shape: &Shape, path: &BezPath, clip: Option<&crate::boolean::Polys>,
             document::GeoStep::Outline(i) => shape.outlines[*i].paint(),
             document::GeoStep::Extrude => shape.extrude.as_ref().unwrap().paint(),
         };
-        let ring = match clip {
-            Some(c) => geom::polys_to_bez(&boolean::op(&geo.1, c, BoolOp::Intersect)),
-            None => geom::polys_to_bez(&geo.1),
-        };
+        let ring = back
+            * match clip {
+                Some(c) => geom::polys_to_bez(&boolean::op(&geo.1, c, BoolOp::Intersect)),
+                None => geom::polys_to_bez(&geo.1),
+            };
         if *on_top {
             over.push((ring, paint, *st));
         } else {
@@ -559,7 +657,7 @@ fn rings_of(shape: &Shape, path: &BezPath, clip: Option<&crate::boolean::Polys>,
         Some(c) => boolean::op(last, c, BoolOp::Intersect),
         None => last.clone(),
     };
-    (Rings { list, over: n_over, steps }, Some(area))
+    (Rings { list, over: n_over, steps }, Some(shift_polys(&area, at)))
 }
 
 /// Text with per-range colours: the fill keeps the glyphs in the shape's own
@@ -1202,16 +1300,17 @@ impl GeoCache {
     pub fn update(&mut self, shape: &Shape, fonts: &mut FontManager) -> &CachedShape {
         let font_gen = if matches!(shape.kind, ShapeKind::Text(_)) { fonts.generation } else { 0 };
         let stale = match self.map.get(&shape.id) {
-            Some(c) => c.rev != shape.rev || c.font_gen != font_gen,
+            Some(c) => c.rev != shape.rev || c.font_gen != font_gen || c.stale_gen.is_some_and(|g| g != crate::geo_memo::generation()),
             None => true,
         };
         if stale {
+            let gen_before = crate::geo_memo::generation();
             let (path, text) = compute_outline(shape, fonts);
             let mut bounds = match &text {
                 Some(t) => Some(shape.transform.transform_rect_bbox(t.bounds)),
                 None => geom::path_bounds(&path),
             };
-            let mut fx = effects(shape, &path, fonts);
+            let (mut fx, rings_stale) = crate::geo_memo::allow_stale(|| effects(shape, &path, fonts));
             let text_colors = text.as_ref().map(|t| split_text_colors(shape, t, &mut fx)).unwrap_or_default();
             if let Some(c) = &fx.clip {
                 let cb = crate::boolean::bounds(c);
@@ -1310,6 +1409,7 @@ impl GeoCache {
                 CachedShape {
                     rev: shape.rev,
                     font_gen,
+                    stale_gen: rings_stale.then_some(gen_before),
                     doc_path: Arc::new(path),
                     bounds,
                     text: text.map(Arc::new),

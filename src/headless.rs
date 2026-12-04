@@ -305,6 +305,11 @@ impl Session {
                 self.frame(Vec::new());
             }
             // Layers-group tab: 0 layers, 1 components, 2 icons, 3 history.
+            // Fold the lower studio group (Layers…): the Design panel gets the height.
+            "fold" => {
+                self.app.ui.collapsed[1] = true;
+                self.frame(Vec::new());
+            }
             "tab" => {
                 self.app.ui.tab[1] = nums.first().copied().unwrap_or(0.0) as usize;
                 self.frame(Vec::new());

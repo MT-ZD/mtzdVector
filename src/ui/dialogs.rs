@@ -386,7 +386,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
             // Workspace back to defaults; preferences stay.
             let d = crate::settings::Settings::default();
             let keep = app.settings.clone();
-            let s = crate::settings::Settings { ui_scale: keep.ui_scale, nudge: keep.nudge, nudge_big: keep.nudge_big, autosave_secs: keep.autosave_secs, default_unit: keep.default_unit, keep_backup: keep.keep_backup, show_timeline: keep.show_timeline, agent_control: keep.agent_control, acp: keep.acp.clone(), ..d };
+            let s = crate::settings::Settings { ui_scale: keep.ui_scale, nudge: keep.nudge, nudge_big: keep.nudge_big, autosave_secs: keep.autosave_secs, default_unit: keep.default_unit, keep_backup: keep.keep_backup, show_timeline: keep.show_timeline, agent_control: keep.agent_control, acp: keep.acp.clone(), recent_commands: keep.recent_commands.clone(), ..d };
             app.apply_settings(s, ctx);
             // The studio dock remembers its width in egui's panel state.
             ctx.data_mut(|d| d.remove::<egui::containers::panel::PanelState>(egui::Id::new("studio")));

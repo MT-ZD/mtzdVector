@@ -384,6 +384,10 @@ pub struct App {
     pub prev_tool: Option<Tool>,
     /// Last duplicate (copies, bounds of their source) for step-and-repeat.
     pub last_dup: Option<(Vec<u64>, Rect)>,
+    /// Mirror Around Object: waiting for the reference object.
+    pub mirror_pick: Option<crate::mirror::Pick>,
+    /// Mirror Around Object options, kept between uses.
+    pub mirror: crate::mirror::Options,
     pub settings: crate::settings::Settings,
     /// Built-in plugins (see `plugins`).
     pub plugins: crate::plugins::PluginHost,
@@ -535,6 +539,8 @@ impl App {
             guide_hover: None,
             prev_tool: None,
             last_dup: None,
+            mirror_pick: None,
+            mirror: Default::default(),
             settings: Default::default(),
             plugins: crate::plugins::PluginHost::new(),
             settings_saved: Default::default(),

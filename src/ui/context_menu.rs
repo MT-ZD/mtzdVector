@@ -29,8 +29,12 @@ impl App {
             return;
         }
         let hits = if from_layers { Vec::new() } else { self.hit_shapes(doc, true) };
+        // A selection stays: the menu acts on it, wherever the click was
+        // (the layers under the pointer are listed to pick from).
+        let keep = !self.selection.is_empty();
         if !from_layers && self.tool != Tool::Node {
             match hits.first() {
+                _ if keep => {}
                 Some(top) if !self.selection.contains(top) => {
                     self.selection = vec![*top];
                     self.node_sel.clear();
@@ -134,7 +138,7 @@ fn contents(app: &mut App, ui: &mut Ui) {
     submenu(ui, icon::ALIGN_LEFT, "Align", |ui| menubar::align_menu(ui, app));
     submenu(ui, icon::UNITE, "Boolean", |ui| menubar::boolean_menu(ui, app));
     ui.separator();
-    cmd_items(ui, app, &[Cmd::FlipH, Cmd::FlipV]);
+    cmd_items(ui, app, &[Cmd::FlipH, Cmd::FlipV, Cmd::MirrorAround]);
     ui.separator();
     let bitmap = app.selection.len() == 1 && app.selected_shapes().iter().any(|s| matches!(s.fill, Some(crate::document::Paint::Image(_))));
     if bitmap {

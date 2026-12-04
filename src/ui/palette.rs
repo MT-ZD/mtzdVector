@@ -7,9 +7,30 @@ use super::theme::{self, ACCENT, TEXT, TEXT_DIM, TEXT_FAINT};
 use crate::app::App;
 use crate::commands::{Cmd, alias_match, fuzzy_score};
 
+/// How many recently run commands the palette remembers.
+const RECENT: usize = 8;
+
+/// Commands recently run from the palette, most recent first.
+pub fn recent(app: &App) -> Vec<Cmd> {
+    let all = Cmd::all();
+    app.settings.recent_commands.iter().filter_map(|n| all.iter().copied().find(|c| c.name() == *n)).filter(|c| c.available(app)).collect()
+}
+
+/// Remembers `c` as the most recently run.
+pub fn remember(app: &mut App, c: Cmd) {
+    let name = c.name();
+    let r = &mut app.settings.recent_commands;
+    r.retain(|n| *n != name);
+    r.insert(0, name);
+    r.truncate(RECENT);
+}
+
 /// Commands matching `query`, best first (enabled before disabled), with
-/// the alias that matched when the name itself didn't.
+/// the alias that matched when the name itself didn't. Recently run ones
+/// come first with no query, and rank a little higher with one.
 pub fn matches(app: &App, query: &str) -> Vec<(Cmd, Option<&'static str>)> {
+    let recent = recent(app);
+    let boost = |c: Cmd| recent.iter().position(|r| *r == c).map_or(0, |i| 12 - i as i32);
     let mut v: Vec<(Cmd, i32, bool, Option<&'static str>)> = Cmd::all()
         .into_iter()
         .filter(|c| *c != Cmd::Palette && c.available(app))
@@ -28,7 +49,16 @@ pub fn matches(app: &App, query: &str) -> Vec<(Cmd, Option<&'static str>)> {
             }
         })
         .collect();
-    v.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+    if query.trim().is_empty() {
+        // Recent first, in the order they were used; the rest as listed.
+        let rank = |c: &Cmd| recent.iter().position(|r| r == c).unwrap_or(usize::MAX);
+        v.sort_by_key(|x| (!x.2, rank(&x.0)));
+    } else {
+        for x in &mut v {
+            x.1 += boost(x.0);
+        }
+        v.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+    }
     v.into_iter().map(|x| (x.0, x.3)).collect()
 }
 
@@ -45,6 +75,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     });
     let query = state.query.clone();
     let list = matches(app, &query);
+    let recent = if query.trim().is_empty() { recent(app) } else { Vec::new() };
     let state = app.ui.palette.as_mut().unwrap();
     if list.is_empty() {
         state.selected = 0;
@@ -132,6 +163,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             // Found by another name: say which.
                             if let Some(a) = alias {
                                 p.text(egui::pos2(name.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, format!("“{a}”"), egui::FontId::proportional(11.5), TEXT_FAINT);
+                            } else if recent.contains(c) {
+                                p.text(egui::pos2(name.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, format!("{} recent", icon::CLOCK_COUNTER_CLOCKWISE), egui::FontId::proportional(11.0), TEXT_FAINT);
                             }
                             let mut x = rect.right() - 10.0;
                             if let Some(s) = c.shortcut_text() {
@@ -159,6 +192,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if let Some(c) = run {
         app.ui.palette = None;
         if c.enabled(app) {
+            remember(app, c);
             app.run_cmd(c, ctx);
         }
         return;

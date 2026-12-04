@@ -147,7 +147,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     submenu(ui, icon::ALIGN_LEFT, "Align", |ui| align_menu(ui, app));
                     submenu(ui, icon::BEZIER_CURVE, "Path", |ui| cmd_items(ui, app, &PATH));
                     ui.separator();
-                    cmd_items(ui, app, &[Cmd::FlipH, Cmd::FlipV]);
+                    cmd_items(ui, app, &[Cmd::FlipH, Cmd::FlipV, Cmd::MirrorAround]);
                     ui.separator();
                     cmd_items(ui, app, &[Cmd::ToggleHidden, Cmd::ToggleLocked, Cmd::Rename]);
                     ui.separator();

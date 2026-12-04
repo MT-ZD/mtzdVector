@@ -965,6 +965,59 @@ mod app_tests {
     }
 
     #[test]
+    fn mirror_around_an_object() {
+        use crate::mirror::Axis;
+        let mut app = App::new(egui::Context::default(), None);
+        app.doc.set_size(800.0, 600.0);
+        let rect = |app: &mut App, x: f64, y: f64, w: f64| {
+            let mut s = Shape::new(ShapeKind::Rect { w, h: 20.0, radii: [0.0; 4] });
+            s.transform = Affine::translate((x, y));
+            app.doc.add_shape(s)
+        };
+        let a = rect(&mut app, 100.0, 100.0, 40.0);
+        let r = rect(&mut app, 290.0, 290.0, 20.0); // centre (300, 300)
+        let bounds = |app: &mut App, id: u64| {
+            let s = app.doc.get(id).unwrap();
+            let ShapeKind::Rect { w, h, .. } = s.kind else { unreachable!() };
+            s.transform.transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, w, h))
+        };
+        let near = |b: kurbo::Rect, want: (f64, f64, f64, f64)| {
+            assert!((b.x0 - want.0).abs() < 1e-6 && (b.y0 - want.1).abs() < 1e-6 && (b.x1 - want.2).abs() < 1e-6 && (b.y1 - want.3).abs() < 1e-6, "{b:?} != {want:?}");
+        };
+        app.selection = vec![a];
+        app.start_mirror();
+        app.mirror.axis = Axis::Vertical;
+        let (rid, c) = app.mirror_reference(kurbo::Point::new(300.0, 300.0), false).unwrap();
+        assert_eq!((rid, c), (Some(r), kurbo::Point::new(300.0, 300.0)));
+        app.mirror_around(c);
+        near(bounds(&mut app, a), (460.0, 100.0, 500.0, 120.0));
+        assert!(app.mirror_pick.is_none());
+        assert_eq!(app.selection, vec![a]);
+        // Top ↕ bottom, keeping the original.
+        app.start_mirror();
+        app.mirror = crate::mirror::Options { axis: Axis::Horizontal, copy: true };
+        app.mirror_around(c);
+        near(bounds(&mut app, a), (460.0, 100.0, 500.0, 120.0));
+        let copy = app.selection[0];
+        assert_ne!(copy, a);
+        near(bounds(&mut app, copy), (460.0, 480.0, 500.0, 500.0));
+        // Both: through the point. Undo puts it back.
+        app.selection = vec![a];
+        app.start_mirror();
+        app.mirror = crate::mirror::Options { axis: Axis::Both, copy: false };
+        app.mirror_around(c);
+        near(bounds(&mut app, a), (100.0, 480.0, 140.0, 500.0));
+        app.undo();
+        near(bounds(&mut app, a), (460.0, 100.0, 500.0, 120.0));
+        // An empty spot on the artboard: its centre. Another selection ends the pick.
+        assert_eq!(app.mirror_reference(kurbo::Point::new(700.0, 50.0), false), Some((None, kurbo::Point::new(400.0, 300.0))));
+        app.start_mirror();
+        app.selection = vec![r];
+        app.mirror_tick();
+        assert!(app.mirror_pick.is_none());
+    }
+
+    #[test]
     fn moved_shapes_join_the_artboard_they_overlap() {
         let mut app = App::new(egui::Context::default(), None);
         app.doc.set_size(400.0, 300.0);
@@ -2958,6 +3011,30 @@ mod app_tests {
         assert_eq!(m.first(), Some(&crate::commands::Cmd::ZoomFit));
     }
 
+    #[test]
+    fn palette_remembers_recent_commands() {
+        use crate::commands::Cmd;
+        use crate::ui::palette::{matches, remember};
+        let mut app = App::new(egui::Context::default(), None);
+        let first = |app: &App, q: &str| matches(app, q).first().map(|x| x.0);
+        let before = first(&app, "");
+        assert_ne!(before, Some(Cmd::ToggleRulers));
+        remember(&mut app, Cmd::ZoomFit);
+        remember(&mut app, Cmd::ToggleRulers);
+        // No query: the last used first (preselected), then the one before.
+        let m: Vec<Cmd> = matches(&app, "").into_iter().map(|x| x.0).collect();
+        assert_eq!(&m[..2], &[Cmd::ToggleRulers, Cmd::ZoomFit]);
+        // Running one again moves it to the front, once.
+        remember(&mut app, Cmd::ZoomFit);
+        assert_eq!(app.settings.recent_commands, vec!["ZoomFit".to_string(), "ToggleRulers".to_string()]);
+        // A query still finds the best match; recent ones only edge ahead.
+        assert_eq!(first(&app, "zoom fit"), Some(Cmd::ZoomFit));
+        let zoom = |app: &App| matches(app, "zoom").into_iter().map(|x| x.0).filter(|c| matches!(c, Cmd::ZoomIn | Cmd::ZoomOut)).collect::<Vec<_>>();
+        let order = zoom(&app);
+        remember(&mut app, order[1]);
+        assert_eq!(zoom(&app)[0], order[1], "the recent one of two similar matches goes first");
+    }
+
     // ------------------------------------------------------------------
     // Platform: URI lists and clipboard payloads
     // ------------------------------------------------------------------
@@ -3078,6 +3155,15 @@ mod app_tests {
         app.open_context_menu(egui::pos2(10.0, 10.0), false);
         assert_eq!(app.selection, vec![ia]);
         assert_eq!(app.ui.ctx_menu.as_ref().unwrap().hits, vec![ia]);
+        // With a selection, right-clicking elsewhere keeps it (the menu acts on it).
+        app.doc.get_mut(ib).unwrap().locked = false;
+        app.open_context_menu(egui::pos2(75.0, 75.0), false);
+        assert_eq!(app.selection, vec![ia]);
+        assert_eq!(app.ui.ctx_menu.as_ref().unwrap().hits, vec![ib, ia]);
+        app.open_context_menu(egui::pos2(300.0, 300.0), false);
+        assert_eq!(app.selection, vec![ia]);
+        // Nothing selected: empty space selects nothing.
+        app.selection.clear();
         app.open_context_menu(egui::pos2(300.0, 300.0), false);
         assert!(app.selection.is_empty());
     }
@@ -4795,4 +4881,153 @@ fn windows_paths_lose_the_verbatim_prefix() {
     // Too long for the plain form, or not a drive path: kept as they are.
     assert_eq!(strip_verbatim(&format!(r"\\?\C:\{}.mvec", "a".repeat(300))), None);
     assert_eq!(strip_verbatim(r"\\?\Volume{1234}\a.mvec"), None);
+}
+
+#[cfg(test)]
+mod ring_probe {
+    use crate::document::*;
+    use std::time::{Duration, Instant};
+
+    fn rings_of(c: &crate::render::CachedShape) -> Vec<crate::boolean::Polys> {
+        c.rings.list.iter().map(|(p, _)| crate::boolean::path_to_polys(p, FillRule::EvenOdd)).collect()
+    }
+
+    /// The window draws a group's outline rings from the background while
+    /// it's edited: the older rings meanwhile, the exact ones once ready.
+    #[test]
+    fn edited_group_rings_come_from_the_background() {
+        crate::geo_memo::enable_background(&egui::Context::default());
+        let mut fonts = crate::fonts::FontManager::new(egui::Context::default());
+        let mut cache = crate::render::GeoCache::default();
+        let mut children = Vec::new();
+        for i in 0..40 {
+            let mut c = Shape::new(ShapeKind::Ellipse { w: 30.0, h: 30.0 });
+            c.id = 1000 + i;
+            c.fill = Some(Paint::Solid(Rgba::BLACK));
+            c.transform = kurbo::Affine::translate((i as f64 * 17.0, (i % 5) as f64 * 11.0));
+            children.push(c);
+        }
+        let mut g = Shape::new(ShapeKind::Group { children });
+        g.id = 999;
+        g.outlines = vec![OutlineStep::new(Rgba::WHITE, 12.0), OutlineStep::new(Rgba::BLACK, 6.0)];
+        let before = rings_of(cache.update(&g, &mut fonts));
+        assert_eq!(before.len(), 2);
+        // Move a child: the group is drawn at once, with the rings it had.
+        if let ShapeKind::Group { children } = &mut g.kind {
+            children[3].apply_transform(kurbo::Affine::translate((0.0, 40.0)));
+        }
+        g.rev += 1;
+        assert_eq!(rings_of(cache.update(&g, &mut fonts)), before);
+        // Then the new ones, the same as worked out here.
+        let g0 = crate::geo_memo::generation();
+        let t = Instant::now();
+        while crate::geo_memo::generation() == g0 && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let after = rings_of(cache.update(&g, &mut fonts));
+        assert_ne!(after, before);
+        let exact = crate::render::outline_rings(&g, &kurbo::BezPath::new(), &mut fonts);
+        let exact: Vec<_> = exact.list.iter().map(|(p, _)| crate::boolean::path_to_polys(p, FillRule::EvenOdd)).collect();
+        assert_eq!(after, exact);
+    }
+
+    /// A whole group moved: its outline rings are the same, shifted; nothing
+    /// is worked out again.
+    #[test]
+    fn moved_group_rings_are_only_shifted() {
+        let mut fonts = crate::fonts::FontManager::new(egui::Context::default());
+        let mut children = Vec::new();
+        for i in 0..12 {
+            let mut c = Shape::new(ShapeKind::Ellipse { w: 30.0, h: 20.0 });
+            c.fill = Some(Paint::Solid(Rgba::BLACK));
+            c.transform = kurbo::Affine::translate((i as f64 * 19.3 + 0.1, (i % 3) as f64 * 13.7));
+            c.outlines = vec![OutlineStep::new(Rgba::WHITE, 3.0)];
+            children.push(c);
+        }
+        let mut g = Shape::new(ShapeKind::Group { children });
+        g.outlines = vec![OutlineStep::new(Rgba::WHITE, 9.0), OutlineStep::new(Rgba::BLACK, 4.0)];
+        let polys = |r: &crate::render::Rings| r.list.iter().map(|(p, _)| crate::boolean::path_to_polys(p, FillRule::EvenOdd)).collect::<Vec<_>>();
+        let before = polys(&crate::render::outline_rings(&g, &kurbo::BezPath::new(), &mut fonts));
+        let misses = crate::geo_memo::STEP_MISSES.with(|m| m.get());
+        let d = kurbo::Vec2::new(123.456, -78.9);
+        g.apply_transform(kurbo::Affine::translate(d));
+        let after = polys(&crate::render::outline_rings(&g, &kurbo::BezPath::new(), &mut fonts));
+        assert_eq!(crate::geo_memo::STEP_MISSES.with(|m| m.get()), misses, "rings recomputed");
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            let b = crate::render::shift_polys(b, d);
+            let area = |p: &crate::boolean::Polys| p.iter().map(|c| crate::geom::poly_area(c)).sum::<f64>();
+            assert!((area(a) - area(&b)).abs() < 1e-6 * area(&b).abs().max(1.0));
+            assert!((crate::boolean::bounds(a).unwrap().origin() - crate::boolean::bounds(&b).unwrap().origin()).hypot() < 1e-6);
+        }
+    }
+
+    /// "Fill holes" on an outline step closes the holes left inside it, up
+    /// to the size set, in the outline's paint.
+    #[test]
+    fn outline_fills_holes() {
+        let mut fonts = crate::fonts::FontManager::new(egui::Context::default());
+        // A 100 px square frame with a 60 px hole; a 5 px outline leaves a 50 px hole.
+        let mut pb = kurbo::BezPath::from_vec(kurbo::Shape::path_elements(&kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), 0.1).collect());
+        pb.extend(kurbo::Shape::path_elements(&kurbo::Rect::new(20.0, 20.0, 80.0, 80.0), 0.1));
+        let mut s = Shape::new(ShapeKind::Path(crate::geom::bez_to_pathdata(&pb)));
+        s.fill = Some(Paint::Solid(Rgba::BLACK));
+        s.fill_rule = FillRule::EvenOdd;
+        let area = |s: &Shape, fonts: &mut crate::fonts::FontManager| {
+            let path = s.transform * crate::geom::local_path(&s.kind);
+            let r = crate::render::outline_rings(s, &path, fonts);
+            crate::boolean::path_to_polys(&r.list[0].0, FillRule::EvenOdd).iter().map(|c| crate::geom::poly_area(c)).sum::<f64>().abs()
+        };
+        let step = |fill_holes| OutlineStep { fill_holes, ..OutlineStep::new(Rgba::WHITE, 5.0) };
+        s.outlines = vec![step(None)];
+        let plain = area(&s, &mut fonts);
+        s.outlines = vec![step(Some(0.0))];
+        let filled = area(&s, &mut fonts);
+        assert!((filled - plain - 50.0 * 50.0).abs() < 1.0, "{plain} -> {filled}");
+        // Bigger than the limit: left open.
+        s.outlines = vec![step(Some(40.0))];
+        assert!((area(&s, &mut fonts) - plain).abs() < 1e-6);
+        s.outlines = vec![step(Some(55.0))];
+        assert!((area(&s, &mut fonts) - filled).abs() < 1e-6);
+    }
+
+    /// Frame times dragging inside the big outlined group of a real file.
+    #[test]
+    #[ignore]
+    fn probe_group_rings_drag() {
+        let doc = crate::io::native::load(std::path::Path::new("/home/mtzd/Downloads/chess-boom.mvec")).unwrap();
+        let mut fonts = crate::fonts::FontManager::new(egui::Context::default());
+        let mut cache = crate::render::GeoCache::default();
+        fn count(s: &Shape) -> usize { s.kind.children().map_or(0, |c| c.iter().map(|x| 1 + count(x)).sum()) }
+        fn find(s: &Shape, out: &mut Option<Shape>) { if matches!(s.kind, ShapeKind::Group{..}) && s.has_rings() && count(s) > 50 { *out = Some(s.clone()); } if let Some(c) = s.kind.children() { for x in c { find(x, out); } } }
+        let mut g = None;
+        for s in doc.shapes() { find(s, &mut g); }
+        let mut g = g.expect("group");
+        // The whole group moved: its rings are only shifted.
+        cache.update(&g, &mut fonts);
+        let mut worst = Duration::ZERO;
+        let misses = crate::geo_memo::STEP_MISSES.with(|m| m.get());
+        for i in 0..20 {
+            g.apply_transform(kurbo::Affine::translate((3.0 + i as f64 * 0.37, 1.0)));
+            g.rev += 1;
+            let t = Instant::now();
+            cache.update(&g, &mut fonts);
+            worst = worst.max(t.elapsed());
+        }
+        println!("whole group moved: worst frame {worst:?}, steps recomputed {}", crate::geo_memo::STEP_MISSES.with(|m| m.get()) - misses);
+        for bg in [false, true] {
+            if bg { crate::geo_memo::enable_background(&egui::Context::default()); }
+            cache.update(&g, &mut fonts);
+            let mut worst = Duration::ZERO;
+            for i in 0..20 {
+                if let ShapeKind::Group { children } = &mut g.kind { children[0].apply_transform(kurbo::Affine::translate((1.0 + i as f64, 0.0))); }
+                g.rev += 1;
+                let t = Instant::now();
+                cache.update(&g, &mut fonts);
+                worst = worst.max(t.elapsed());
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            println!("background {bg}: worst frame {worst:?}");
+        }
+    }
 }

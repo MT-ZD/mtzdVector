@@ -29,6 +29,7 @@ mod gradient_handles;
 mod headless;
 mod icons;
 mod logo;
+mod mirror;
 mod mcp;
 mod io;
 mod ops;
@@ -213,6 +214,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             ui::theme::setup(&cc.egui_ctx);
             let show_welcome = file.is_none();
+            geo_memo::enable_background(&cc.egui_ctx);
             let mut app = app::App::new(cc.egui_ctx.clone(), file);
             app.ui.welcome_open = show_welcome;
             app.session.recovery = session::find_recovery();

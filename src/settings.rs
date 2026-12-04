@@ -50,6 +50,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// The Agent window (chat with Claude or another ACP agent); off by default.
     pub acp: crate::acp::AcpSettings,
+    /// Commands last run from Ctrl+K (`Cmd::name`), most recent first.
+    pub recent_commands: Vec<String>,
     /// Per plugin (by id): switched on, and its own settings.
     pub plugins: std::collections::BTreeMap<String, crate::plugins::PluginEntry>,
 }
@@ -82,6 +84,7 @@ impl Default for Settings {
             agent_control: true,
             check_updates: true,
             acp: Default::default(),
+            recent_commands: Vec::new(),
             plugins: Default::default(),
         }
     }

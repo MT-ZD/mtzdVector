@@ -49,6 +49,7 @@ pub enum Cmd {
     ExpandOutlines,
     FlipH,
     FlipV,
+    MirrorAround,
     ToggleHidden,
     ToggleLocked,
     Rename,
@@ -245,7 +246,7 @@ impl Cmd {
         use Cmd::*;
         let mut v = vec![
             New, Open, StartScreen, Save, SaveAs, Place, Export, ExportAgain, ExportSlices, Print, CloseTab, NextTab, PrevTab, Quit, Undo, Redo, Cut, Copy, CopySvg, CopyPng, Paste, PasteHere,
-            CopyStyle, PasteStyle, Duplicate, Delete, SelectAll, DeselectAll, Preferences, ConvertToCurves, ExpandStroke, ExpandOutlines, FlipH, FlipV, ToggleHidden,
+            CopyStyle, PasteStyle, Duplicate, Delete, SelectAll, DeselectAll, Preferences, ConvertToCurves, ExpandStroke, ExpandOutlines, FlipH, FlipV, MirrorAround, ToggleHidden,
             ToggleLocked, Rename, ArtboardSettings, NewArtboard, DuplicateArtboard, DeleteArtboard, NextArtboard, PrevArtboard, ZoomArtboard, Group, Ungroup, CreateComponent, DetachInstance, ResetInstance, GoToMain, BringToFront, BringForward, SendBackward, SendToBack, AlignLeft, AlignHCenter,
             AlignRight, AlignTop, AlignVCenter, AlignBottom, DistributeH, DistributeV, Union, Subtract, Intersect, Exclude, Flatten, MakeClip, ReleaseClip, AddAutoLayout, RemoveAutoLayout, MakeMask, MakeAlphaMask, ReleaseMask, BlendShapes, EnvelopeWarp, ExpandLive, ReleaseLive, TraceImage, NodesSmooth,
             NodesSharp, NodesCusp, DeleteNodes, ToggleClosed, BreakAtNode, JoinNodes, ReversePath, SimplifyPath, OffsetPath, TextAlignLeft, TextAlignCenter, TextAlignRight, ShowTypography, ConvertTextType, TextOnPath, ReleaseTextPath, LinkTextFrames, UnlinkTextFrames, ZoomIn,
@@ -313,6 +314,7 @@ impl Cmd {
             ExpandOutlines => "expand effect, outline to path, extrusion, extrude, 3d",
             FlipH => "mirror, reflect horizontal",
             FlipV => "mirror, reflect vertical",
+            MirrorAround => "mirror, reflect, flip, symmetry, axis, around object, reference",
             ToggleHidden => "visibility, hide, show, invisible",
             ToggleLocked => "lock, unlock, freeze, protect",
             Rename => "name, label",
@@ -460,6 +462,7 @@ impl Cmd {
             ExpandOutlines => m("Expand Outline Effect", icon::CIRCLES_THREE, &[], C::Object, Canvas),
             FlipH => m("Flip Horizontal", icon::FLIP_HORIZONTAL, &[ks!(SHIFT, H)], C::Object, Canvas),
             FlipV => m("Flip Vertical", icon::FLIP_VERTICAL, &[ks!(SHIFT, V)], C::Object, Canvas),
+            MirrorAround => m("Mirror Around Object…", icon::SWAP, &[ks!(ALT_SHIFT, M)], C::Object, Canvas),
             ToggleHidden => m("Hide / Show", icon::EYE_SLASH, &[ks!(CMD_SHIFT, H)], C::Object, Canvas),
             ToggleLocked => m("Lock / Unlock", icon::LOCK_SIMPLE, &[ks!(CMD_SHIFT, L)], C::Object, Canvas),
             Rename => m("Rename…", icon::PENCIL_SIMPLE, &[ks!(NONE, F2)], C::Object, Canvas),
@@ -618,7 +621,7 @@ impl Cmd {
             PlayPause => app.doc.animation.is_some(),
             Redo => app.history.can_redo(),
             Copy | CopySvg | CopyPng => has || app.copy_artboard_target().is_some(),
-            Cut | CopyStyle | Duplicate | ConvertToCurves | FlipH | FlipV | ToggleHidden | ToggleLocked
+            Cut | CopyStyle | Duplicate | ConvertToCurves | FlipH | FlipV | MirrorAround | ToggleHidden | ToggleLocked
             | BringToFront | BringForward | SendBackward | SendToBack | AlignLeft | AlignHCenter | AlignRight | AlignTop | AlignVCenter
             | AlignBottom | ZoomSelection | DeselectAll | AgentMention => has,
             Delete => has || app.pen.is_some() || (app.artboard_selected && app.doc.artboards.len() > 1) || (app.tool == crate::app::Tool::Node && !app.node_sel.is_empty()),
@@ -741,6 +744,7 @@ impl Cmd {
             ExpandOutlines => app.expand_outlines(),
             FlipH => app.flip(true),
             FlipV => app.flip(false),
+            MirrorAround => app.start_mirror(),
             ToggleHidden => app.toggle_hidden(),
             ToggleLocked => app.toggle_locked(),
             Rename => {

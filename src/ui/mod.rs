@@ -245,6 +245,7 @@ impl App {
         self.spell_tick(&ctx);
         self.print_tick(&ctx);
         self.with_plugins(|h, app| h.tick(app, &ctx));
+        self.mirror_tick();
 
         menubar::show(self, ui);
         toolbar::show(self, ui);
@@ -268,6 +269,7 @@ impl App {
                 rulers::show(self, ui, full);
             }
         });
+        crate::mirror::bar(self, &ctx);
         tools_panel::flyout(self, &ctx);
         context_menu::show(self, &ctx);
         palette::show(self, &ctx);
@@ -416,7 +418,9 @@ impl App {
         }
         match p.key {
             Key::Escape => {
-                if self.pen.is_some() {
+                if self.mirror_pick.is_some() {
+                    self.cancel_mirror();
+                } else if self.pen.is_some() {
                     self.finish_pen();
                 } else if self.tool != Tool::Select {
                     self.set_tool(Tool::Select);

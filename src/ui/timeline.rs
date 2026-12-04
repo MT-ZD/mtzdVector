@@ -478,6 +478,12 @@ fn ease_panel(app: &mut App, ui: &mut Ui, rect: Rect) {
             (None, _) => String::new(),
         };
         ui.label(RichText::new(what).size(theme::FONT_SM).color(if n == 0 { TEXT_FAINT } else { theme::TEXT }));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = widgets::mini_icon(ui, icon::X, TEXT_DIM);
+            if widgets::tip(r, "Close the timeline (View › Timeline opens it again)", None).clicked() {
+                app.settings.show_timeline = false;
+            }
+        });
     });
     // A key eases the way to the next one: the last key has nothing to ease.
     let last = |(id, p, i): &KeyRef| app.doc.get(*id).and_then(|s| s.anim.as_deref()).and_then(|a| a.track(*p)).is_some_and(|t| *i + 1 >= t.keys.len());

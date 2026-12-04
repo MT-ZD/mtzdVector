@@ -565,6 +565,23 @@ impl App {
         let Some(pos) = inp.pos else { return };
         let p = self.view.to_doc(pos);
 
+        // Mirror Around Object: a click picks the reference.
+        if self.mirror_pick.is_some() {
+            self.hover = None;
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(if self.mirror_reference(p, inp.cmd).is_some() { CursorIcon::PointingHand } else { CursorIcon::NotAllowed });
+                if inp.pressed
+                    && let Some((_, c)) = self.mirror_reference(p, inp.cmd)
+                {
+                    self.mirror_around(c);
+                }
+            }
+            if ui.input(|i| i.pointer.secondary_clicked()) && resp.hovered() {
+                self.cancel_mirror();
+            }
+            return;
+        }
+
         // Guides: hover and drag to move (Select tool, outside the selection handles).
         self.guide_hover = None;
         if self.tool == Tool::Select && resp.hovered() && self.press.is_none() && self.selection_handle_at(pos).is_none() {
@@ -2224,6 +2241,7 @@ impl App {
         self.paint_onion(painter);
         self.paint_guides(painter, self.canvas_rect);
         self.with_plugins(|h, app| h.canvas_overlay(app, painter));
+        self.paint_mirror(painter);
 
         // Inside a boolean: show every sibling's outline (subtracted shapes
         // are otherwise invisible).
