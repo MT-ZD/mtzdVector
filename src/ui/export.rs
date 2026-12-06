@@ -14,8 +14,6 @@ use crate::io::export::{Area, Format, Options, PdfPreset};
 pub struct ExportState {
     pub open: bool,
     pub opts: Options,
-    /// Last export target, for Export Again.
-    pub last: Option<(std::path::PathBuf, Options)>,
     pub(super) preview: super::export_preview::Preview,
 }
 
@@ -403,8 +401,6 @@ pub struct ExportJob {
     pub done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     rx: std::sync::mpsc::Receiver<Result<Vec<std::path::PathBuf>, String>>,
-    path: std::path::PathBuf,
-    opts: Options,
 }
 
 impl ExportJob {
@@ -424,14 +420,13 @@ impl App {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("the export stopped unexpectedly".into()),
         };
-        let job = self.export_job.take().unwrap();
+        self.export_job = None;
         match r {
             Ok(files) => {
                 match files.as_slice() {
                     [one] => self.notify(format!("Exported {}", one.display())),
                     many => self.notify(format!("Exported {} files", many.len())),
                 }
-                self.ui.export.last = Some((job.path, job.opts));
             }
             Err(e) => self.notify(format!("Export failed: {e}")),
         }
@@ -490,7 +485,9 @@ impl App {
                 let _ = tx.send(r);
                 ctx.request_repaint();
             });
-            self.export_job = Some(ExportJob { done, total, rx, path: path.to_path_buf(), opts: opts.clone() });
+            self.export_job = Some(ExportJob { done, total, rx });
+            // Now: the document may be switched before it's done.
+            self.remember_export(path.to_path_buf(), opts.clone());
             return;
         }
         match crate::io::export::export(&self.doc, &self.selection, active, opts, path, &mut self.fonts) {
@@ -499,7 +496,7 @@ impl App {
                     [one] => self.notify(format!("Exported {}", one.display())),
                     many => self.notify(format!("Exported {} files to {}", many.len(), path.parent().map(|p| p.display().to_string()).unwrap_or_default())),
                 }
-                self.ui.export.last = Some((path.to_path_buf(), opts.clone()));
+                self.remember_export(path.to_path_buf(), opts.clone());
             }
             Err(e) => self.notify(format!("Export failed: {e}")),
         }
@@ -525,11 +522,29 @@ impl App {
         }
     }
 
+    /// Keeps the export in the document (saved with it), unless the same
+    /// export is already there.
+    fn remember_export(&mut self, path: std::path::PathBuf, options: Options) {
+        let last = crate::document::LastExport { options, path: Some(path) };
+        if self.doc.last_export.as_ref() != Some(&last) {
+            self.doc.last_export = Some(last);
+            self.dirty = true;
+        }
+    }
+
+    /// Opens the Export dialog with the document's last export options.
+    pub fn open_export_dialog(&mut self) {
+        if let Some(l) = &self.doc.last_export {
+            self.ui.export.opts = l.options.clone();
+        }
+        self.ui.export.open = true;
+    }
+
     /// Repeat the last export (same file and options), or open the dialog.
     pub fn export_again(&mut self) {
-        match self.ui.export.last.clone() {
-            Some((p, o)) => self.export_to(&p, &o),
-            None => self.ui.export.open = true,
+        match self.doc.last_export.clone() {
+            Some(crate::document::LastExport { path: Some(p), options }) => self.export_to(&p, &options),
+            _ => self.open_export_dialog(),
         }
     }
 }

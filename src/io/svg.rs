@@ -340,7 +340,8 @@ fn text_svg(t: &crate::text::TextLayout, fill_attr: &str, base: Option<Rgba>, in
 }
 
 /// SVG export settings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SvgOptions {
     /// Text as `<text>` (else outlines).
     pub real_text: bool,

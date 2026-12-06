@@ -1299,7 +1299,10 @@ fn export(app: &mut App, args: &Value) -> Result<Outcome, String> {
             return Err("another export is still running".into());
         }
         app.toast = None;
+        // An agent's export doesn't replace the document's remembered one.
+        let (last, dirty) = (app.doc.last_export.clone(), app.dirty);
         app.export_to(&path, &opts);
+        (app.doc.last_export, app.dirty) = (last, dirty);
         return Ok(Outcome::Later(Vec::new(), After::Export(path)));
     }
     let files = crate::io::export::export(&app.doc, &app.selection, active(app), &opts, &path, &mut app.fonts)?;

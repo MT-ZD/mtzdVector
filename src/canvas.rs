@@ -1511,7 +1511,9 @@ impl App {
                 }
             }
         }
-        if let Some(id) = self.hit_shape(p) {
+        // On the fill of a path being edited a drag box-selects its nodes;
+        // another shape is picked for editing instead.
+        if let Some(id) = self.hit_shape(p).filter(|id| !self.node_targets().contains(id)) {
             if !self.selection.contains(&id) {
                 self.selection = vec![id];
                 self.node_sel.clear();

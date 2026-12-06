@@ -103,13 +103,42 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Whether the layers group has its own panel (Preferences › Interface).
+pub fn layers_separate(app: &App) -> bool {
+    app.settings.layers_panel != crate::settings::LayersPanel::Stacked
+}
+
+/// The layers group as its own full-height panel, left or right.
+pub fn layers_panel(app: &mut App, ui: &mut Ui) {
+    let frame = egui::Frame::new().fill(theme::BG_PANEL);
+    let left = app.settings.layers_panel == crate::settings::LayersPanel::Left;
+    let panel = if left { egui::Panel::left("layers_dock") } else { egui::Panel::right("layers_dock") };
+    panel.default_size(app.settings.layers_width.clamp(200.0, 480.0)).size_range(200.0..=480.0).resizable(true).frame(frame).show(ui, |ui| {
+        let full = ui.max_rect();
+        app.settings.layers_width = full.width().round();
+        ui.expand_to_include_rect(full);
+        let edge = if left { full.right() - 0.5 } else { full.left() + 0.5 };
+        ui.painter().vline(edge, full.y_range(), Stroke::new(1.0, theme::SEPARATOR));
+        // Alone in its panel: never folded.
+        app.ui.collapsed[LAYERS] = false;
+        let r = if left { Rect::from_min_max(full.min, pos2(full.right() - 1.0, full.bottom())) } else { Rect::from_min_max(pos2(full.left() + 1.0, full.top()), full.max) };
+        group(app, ui, LAYERS, r, false);
+        app.ui.collapsed[LAYERS] = false;
+    });
+}
+
 fn dock(app: &mut App, ui: &mut Ui, full: Rect) {
+    // The groups in this dock (layers may have their own panel).
+    let shown: Vec<usize> = if layers_separate(app) { vec![DESIGN] } else { (0..N).collect() };
+    if shown.len() == 1 {
+        app.ui.collapsed[shown[0]] = false;
+    }
     // Heights: collapsed groups take only their tab strip; the last expanded
     // group fills the remaining space.
-    let expanded: Vec<usize> = (0..N).filter(|g| !app.ui.collapsed[*g]).collect();
+    let expanded: Vec<usize> = shown.iter().copied().filter(|g| !app.ui.collapsed[*g]).collect();
     let last = expanded.last().copied();
     let total = full.height();
-    let collapsed_h = (0..N).filter(|g| app.ui.collapsed[*g]).count() as f32 * TAB_H;
+    let collapsed_h = shown.iter().filter(|g| app.ui.collapsed[**g]).count() as f32 * TAB_H;
     let mut heights = [TAB_H; N];
     let mut used = collapsed_h;
     for g in &expanded {
@@ -140,10 +169,14 @@ fn dock(app: &mut App, ui: &mut Ui, full: Rect) {
 
     let mut y = full.top();
     let mut rects = [Rect::NOTHING; N];
-    for g in 0..N {
+    for &g in &shown {
         rects[g] = Rect::from_min_size(pos2(full.left() + 1.0, y), vec2(full.width() - 1.0, heights[g]));
-        group(app, ui, g, rects[g]);
+        group(app, ui, g, rects[g], shown.len() > 1);
         y += heights[g];
+    }
+    if shown.len() == 1 {
+        app.ui.collapsed[shown[0]] = false;
+        return;
     }
     // Splitters go on top of the groups so tab headers and scroll areas
     // don't swallow the drag.
@@ -169,7 +202,8 @@ fn dock(app: &mut App, ui: &mut Ui, full: Rect) {
     }
 }
 
-fn group(app: &mut App, ui: &mut Ui, g: usize, rect: Rect) {
+/// A tab group in `rect`; `foldable`: clicking the active tab folds it.
+fn group(app: &mut App, ui: &mut Ui, g: usize, rect: Rect, foldable: bool) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let ui = &mut child;
@@ -179,10 +213,16 @@ fn group(app: &mut App, ui: &mut Ui, g: usize, rect: Rect) {
     // Plugin tabs join the upper group.
     let panels = if g == DESIGN { app.plugins.active_panels() } else { Vec::new() };
     let titles: Vec<&str> = GROUPS[g].iter().copied().chain(panels.iter().map(|(_, p)| p.title)).collect();
-    widgets::tab_group_header(ui, &titles, &mut tab, &mut collapsed);
+    widgets::tab_group_header(ui, &titles, &mut tab, if foldable { Some(&mut collapsed) } else { None });
+    collapsed &= foldable;
     app.ui.tab[g] = tab.min(titles.len() - 1);
+    let was = app.ui.collapsed[g];
     app.ui.collapsed[g] = collapsed;
-    if collapsed {
+    if collapsed || was {
+        // Just expanded: its rect is still the folded strip; laid out next frame.
+        if was && !collapsed {
+            ui.ctx().request_repaint();
+        }
         return;
     }
     ui.spacing_mut().item_spacing.y = theme::SP1;
@@ -193,12 +233,12 @@ fn group(app: &mut App, ui: &mut Ui, g: usize, rect: Rect) {
     if g == LAYERS {
         // Layers manage their own scrolling (virtualized rows + drag reorder).
         egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 6)).show(&mut b, |ui| {
-            ui.set_min_height(body.height() - 12.0);
+            ui.set_min_height((body.height() - 12.0).max(0.0));
             match tab {
                 0 => layers::show(app, ui),
                 1 => components::show(app, ui),
                 2 => {
-                    ui.set_width(body.width() - 12.0);
+                    ui.set_width((body.width() - 12.0).max(0.0));
                     icons::show(app, ui)
                 }
                 _ => history::show(app, ui),
@@ -208,7 +248,7 @@ fn group(app: &mut App, ui: &mut Ui, g: usize, rect: Rect) {
     }
     egui::ScrollArea::vertical().id_salt(("studio_scroll", g, tab)).auto_shrink([false, false]).max_height(body.height()).show(&mut b, |ui| {
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 16 }).show(ui, |ui| {
-            ui.set_width(body.width() - 32.0);
+            ui.set_width((body.width() - 32.0).max(0.0));
             match tab {
                 0 => design::show(app, ui),
                 1 => keys::show(app, ui),

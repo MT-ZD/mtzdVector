@@ -14,6 +14,7 @@ pub mod export;
 mod export_preview;
 pub mod menubar;
 pub mod palette;
+pub mod preferences;
 pub mod rulers;
 pub mod statusbar;
 pub mod studio;
@@ -253,7 +254,14 @@ impl App {
         timeline::show(self, ui);
         tools_panel::show(self, ui);
         if self.ui.show_studio {
+            // Outermost first: a right layers panel sits at the window edge.
+            if self.settings.layers_panel == crate::settings::LayersPanel::Right {
+                studio::layers_panel(self, ui);
+            }
             studio::show(self, ui);
+            if self.settings.layers_panel == crate::settings::LayersPanel::Left {
+                studio::layers_panel(self, ui);
+            }
         }
         // Panel edits of a main reach its instances before the canvas paints.
         self.components_tick();

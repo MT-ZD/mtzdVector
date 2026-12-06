@@ -25,7 +25,8 @@ pub struct PdfOptions {
 }
 
 /// Quality and metadata of a PDF export.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PdfSettings {
     /// Resolution of rasterized effects (blur, shadows, masks).
     pub effect_dpi: f64,

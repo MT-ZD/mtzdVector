@@ -13,6 +13,10 @@ pub struct Settings {
     pub dock_split: [f32; 1],
     pub dock_tabs: [usize; 2],
     pub dock_folded: [bool; 2],
+    /// Where the Layers / Components / Icons / History tabs go.
+    pub layers_panel: LayersPanel,
+    /// Width of the separate layers panel.
+    pub layers_width: f32,
     pub show_studio: bool,
     pub show_rulers: bool,
     pub show_guides: bool,
@@ -63,6 +67,8 @@ impl Default for Settings {
             dock_split: [540.0],
             dock_tabs: [0, 0],
             dock_folded: [false; 2],
+            layers_panel: LayersPanel::Stacked,
+            layers_width: 260.0,
             show_studio: true,
             show_rulers: true,
             show_guides: true,
@@ -90,10 +96,23 @@ impl Default for Settings {
     }
 }
 
+/// Where the layers tab group goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayersPanel {
+    /// Under Design in the studio dock.
+    #[default]
+    Stacked,
+    /// Its own full-height panel left of the canvas (like Figma).
+    Left,
+    /// Its own full-height panel at the right edge, beside the studio.
+    Right,
+}
+
 /// Preferences dialog state.
 #[derive(Default)]
 pub struct PrefsState {
     pub open: bool,
+    pub page: crate::ui::preferences::Page,
 }
 
 fn store() -> std::path::PathBuf {

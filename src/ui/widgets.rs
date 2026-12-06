@@ -210,9 +210,12 @@ pub fn vsep(ui: &mut Ui) {
 // Panels
 // ---------------------------------------------------------------------------
 
-/// Tab strip for a docked panel group. Returns true when the collapse
-/// chevron was toggled.
-pub fn tab_group_header(ui: &mut Ui, tabs: &[&str], active: &mut usize, collapsed: &mut bool) -> Response {
+/// Tab strip for a docked panel group. `fold`: the group can be folded
+/// (chevron, clicking the active tab); `None` for a group alone in its panel.
+pub fn tab_group_header(ui: &mut Ui, tabs: &[&str], active: &mut usize, fold: Option<&mut bool>) -> Response {
+    let foldable = fold.is_some();
+    let mut no_fold = false;
+    let collapsed = fold.unwrap_or(&mut no_fold);
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::TAB_H), Sense::click());
     let p = ui.painter();
@@ -239,13 +242,16 @@ pub fn tab_group_header(ui: &mut Ui, tabs: &[&str], active: &mut usize, collapse
         ui.painter().text(tr.center(), Align2::CENTER_CENTER, *t, font.clone(), color);
         if tresp.clicked() {
             if *active == i {
-                *collapsed = !*collapsed;
+                *collapsed = !*collapsed && foldable;
             } else {
                 *active = i;
                 *collapsed = false;
             }
         }
         x += tw + 2.0;
+    }
+    if !foldable {
+        return resp;
     }
     // Collapse chevron.
     let cr = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(20.0, 20.0));

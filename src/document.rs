@@ -2444,6 +2444,10 @@ pub struct Document {
     /// Plugin data that travels with the file (by plugin id).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_data: BTreeMap<String, serde_json::Value>,
+    /// The last export: its options and file (File › Export opens with them,
+    /// Export Again repeats it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_export: Option<LastExport>,
     next_id: u64,
     #[serde(skip)]
     next_rev: u64,
@@ -2500,6 +2504,7 @@ impl Default for Document {
             text_styles: Vec::new(),
             animation: None,
             plugin_data: BTreeMap::new(),
+            last_export: None,
             next_id: 2,
             next_rev: 1,
             index: IdIndex::default(),
@@ -3282,4 +3287,11 @@ impl History {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+}
+
+/// The last export of a document.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LastExport {
+    pub options: crate::io::export::Options,
+    pub path: Option<std::path::PathBuf>,
 }

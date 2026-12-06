@@ -200,6 +200,7 @@ pub enum ColorOutput {
 
 /// Print settings of a PDF export.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PrintOptions {
     pub color: ColorOutput,
     /// CMYK profile path (None: generic conversion, no PDF/X).

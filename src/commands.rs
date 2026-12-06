@@ -696,7 +696,7 @@ impl Cmd {
             Place => app.place_dialog(),
             Print => app.print_document(),
             ExportSlices => app.export_slices_dialog(None),
-            Export => app.ui.export.open = true,
+            Export => app.open_export_dialog(),
             ExportAgain => app.export_again(),
             CloseTab => app.request_close_tab(app.tab),
             NextTab => app.next_tab(1),

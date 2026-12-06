@@ -1272,6 +1272,81 @@ mod app_tests {
     }
 
     #[test]
+    fn preferences_window_stays_put_between_sections() {
+        use crate::ui::preferences::Page;
+        let mut d = Driver::new();
+        d.app.ui.prefs.open = true;
+        d.frames(6, vec![]);
+        let rect = |d: &Driver| d.ctx.memory(|m| m.area_rect(egui::Id::new("prefs_dialog"))).unwrap();
+        let home = rect(&d);
+        for page in [Page::Interface, Page::Editing, Page::Text, Page::Agents, Page::Plugins, Page::General] {
+            d.app.ui.prefs.page = page;
+            for f in 0..4 {
+                d.frame(vec![]);
+                assert_eq!(rect(&d), home, "frame {f} after switching");
+            }
+        }
+    }
+
+    #[test]
+    fn layers_group_folds_and_unfolds_and_moves_out() {
+        use crate::ui::studio::LAYERS;
+        let mut d = Driver::new();
+        let click = |d: &mut Driver, p: egui::Pos2| {
+            d.move_to(p);
+            d.button(egui::PointerButton::Primary, true);
+            d.button(egui::PointerButton::Primary, false);
+            d.frames(3, vec![]);
+        };
+        // The Layers tab under Design (studio 284 wide at the right; its
+        // header under the 540 px Design group).
+        let x = d.window.x - 284.0 + 30.0;
+        click(&mut d, egui::pos2(x, 68.0 + 566.0 + 13.0));
+        assert!(d.app.ui.collapsed[LAYERS], "folded");
+        // Unfolding used to lay its body out in the folded strip (a panic).
+        let bottom = d.window.y - theme_status() - 13.0;
+        click(&mut d, egui::pos2(x, bottom));
+        assert!(!d.app.ui.collapsed[LAYERS], "unfolded");
+
+        // Its own panel, either side: drawn, never folded.
+        for side in [crate::settings::LayersPanel::Left, crate::settings::LayersPanel::Right] {
+            d.app.settings.layers_panel = side;
+            d.app.ui.collapsed[LAYERS] = true;
+            d.frames(4, vec![]);
+            assert!(!d.app.ui.collapsed[LAYERS]);
+        }
+    }
+
+    fn theme_status() -> f32 {
+        crate::ui::theme::STATUSBAR_H
+    }
+
+    #[test]
+    fn node_box_select_starts_on_the_fill() {
+        let mut d = Driver::new();
+        d.app.view.zoom = 1.0;
+        d.app.view.origin = egui::vec2(100.0, 100.0);
+        d.app.snap = false;
+        // A filled square; the box starts inside it and covers two corners.
+        let pts = [(500.0, 500.0), (700.0, 500.0), (700.0, 700.0), (500.0, 700.0)];
+        let pd = PathData { subpaths: vec![SubPath { nodes: pts.iter().map(|&(x, y)| Node::corner(kurbo::Point::new(x, y))).collect(), closed: true }] };
+        let id = d.app.doc.add_shape(Shape::new(ShapeKind::Path(pd)));
+        d.app.selection = vec![id];
+        d.app.set_tool(Tool::Node);
+        d.frames(2, vec![]);
+        let s = |d: &Driver, x: f64, y: f64| d.app.view.to_screen(kurbo::Point::new(x, y));
+        let a = s(&d, 600.0, 600.0);
+        d.move_to(a);
+        d.button(egui::PointerButton::Primary, true);
+        for i in 1..=4 {
+            d.move_to(a + (s(&d, 750.0, 750.0) - a) * (i as f32 / 4.0));
+        }
+        d.button(egui::PointerButton::Primary, false);
+        assert_eq!(d.app.node_sel, vec![(id, 0, 2)], "the node in the box");
+        assert_eq!(d.app.selection, vec![id]);
+    }
+
+    #[test]
     fn knife_smoothing_alt_handle_and_label_rename() {
         // Smoothing keeps the ends and flattens a zigzag.
         let zig: Vec<kurbo::Point> = (0..40).map(|i| kurbo::Point::new(i as f64 * 5.0, if i % 2 == 0 { 0.0 } else { 6.0 })).collect();
@@ -3009,6 +3084,29 @@ mod app_tests {
         let app = App::new(egui::Context::default(), None);
         let m: Vec<crate::commands::Cmd> = crate::ui::palette::matches(&app, "zoom fit").into_iter().map(|x| x.0).collect();
         assert_eq!(m.first(), Some(&crate::commands::Cmd::ZoomFit));
+    }
+
+    #[test]
+    fn document_remembers_its_last_export() {
+        use crate::io::export::{Format, Options};
+        let mut app = App::new(egui::Context::default(), None);
+        let dir = std::env::temp_dir().join(format!("mtzd-last-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("a.jpg");
+        let opts = Options { format: Format::Jpg, scale: 2.0, quality: 70, ..Default::default() };
+        app.export_to(&out, &opts);
+        assert!(out.exists());
+        assert!(app.dirty, "saved with the document");
+        let bytes = crate::io::native::encode(&app.doc, None, crate::io::native::SaveOptions { backup: false, preview: false }).unwrap();
+        let mut b = App::new(egui::Context::default(), None);
+        b.doc = crate::io::native::decode(&bytes).unwrap();
+        assert_eq!(b.doc.last_export.as_ref().map(|l| (&l.options, l.path.as_deref())), Some((&opts, Some(out.as_path()))));
+        b.open_export_dialog();
+        assert_eq!(b.ui.export.opts, opts, "the dialog opens with them");
+        std::fs::remove_file(&out).unwrap();
+        b.export_again();
+        assert!(out.exists(), "Export Again after reopening");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
