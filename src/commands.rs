@@ -50,6 +50,14 @@ pub enum Cmd {
     FlipH,
     FlipV,
     MirrorAround,
+    BindBones,
+    BindRigid,
+    Unbind,
+    AutoBind,
+    AutoWeights,
+    ToggleBones,
+    RigEdit,
+    PinBone,
     ToggleHidden,
     ToggleLocked,
     Rename,
@@ -219,7 +227,7 @@ macro_rules! ks {
 }
 
 impl Cmd {
-    pub const TOOLS: [Cmd; 19] = [
+    pub const TOOLS: [Cmd; 20] = [
         Cmd::Tool(Tool::Select),
         Cmd::Tool(Tool::Node),
         Cmd::Tool(Tool::Pen),
@@ -239,6 +247,7 @@ impl Cmd {
         Cmd::Tool(Tool::Zoom),
         Cmd::Tool(Tool::Hand),
         Cmd::Tool(Tool::Artboard),
+        Cmd::Tool(Tool::Bone),
     ];
 
     /// Every command, in menu order (used by the palette, shortcut table and tests).
@@ -246,8 +255,7 @@ impl Cmd {
         use Cmd::*;
         let mut v = vec![
             New, Open, StartScreen, Save, SaveAs, Place, Export, ExportAgain, ExportSlices, Print, CloseTab, NextTab, PrevTab, Quit, Undo, Redo, Cut, Copy, CopySvg, CopyPng, Paste, PasteHere,
-            CopyStyle, PasteStyle, Duplicate, Delete, SelectAll, DeselectAll, Preferences, ConvertToCurves, ExpandStroke, ExpandOutlines, FlipH, FlipV, MirrorAround, ToggleHidden,
-            ToggleLocked, Rename, ArtboardSettings, NewArtboard, DuplicateArtboard, DeleteArtboard, NextArtboard, PrevArtboard, ZoomArtboard, Group, Ungroup, CreateComponent, DetachInstance, ResetInstance, GoToMain, BringToFront, BringForward, SendBackward, SendToBack, AlignLeft, AlignHCenter,
+            CopyStyle, PasteStyle, Duplicate, Delete, SelectAll, DeselectAll, Preferences, ConvertToCurves, ExpandStroke, ExpandOutlines, FlipH, FlipV, MirrorAround, BindBones, BindRigid, Unbind, AutoBind, AutoWeights, PinBone, RigEdit, ToggleBones, ToggleHidden, ToggleLocked, Rename, ArtboardSettings, NewArtboard, DuplicateArtboard, DeleteArtboard, NextArtboard, PrevArtboard, ZoomArtboard, Group, Ungroup, CreateComponent, DetachInstance, ResetInstance, GoToMain, BringToFront, BringForward, SendBackward, SendToBack, AlignLeft, AlignHCenter,
             AlignRight, AlignTop, AlignVCenter, AlignBottom, DistributeH, DistributeV, Union, Subtract, Intersect, Exclude, Flatten, MakeClip, ReleaseClip, AddAutoLayout, RemoveAutoLayout, MakeMask, MakeAlphaMask, ReleaseMask, BlendShapes, EnvelopeWarp, ExpandLive, ReleaseLive, TraceImage, NodesSmooth,
             NodesSharp, NodesCusp, DeleteNodes, ToggleClosed, BreakAtNode, JoinNodes, ReversePath, SimplifyPath, OffsetPath, TextAlignLeft, TextAlignCenter, TextAlignRight, ShowTypography, ConvertTextType, TextOnPath, ReleaseTextPath, LinkTextFrames, UnlinkTextFrames, ZoomIn,
             ZoomOut, ZoomFit, Zoom100, ZoomSelection, ToggleRulers, ToggleTimeline, PlayPause, ToggleStudio, ToggleSnap, ToggleGuides, ToggleOutline, ToggleGrid, ClearGuides, Palette, Shortcuts, Agents, AgentChat, AgentMention, CheckUpdates, About,
@@ -315,6 +323,18 @@ impl Cmd {
             FlipH => "mirror, reflect horizontal",
             FlipV => "mirror, reflect vertical",
             MirrorAround => "mirror, reflect, flip, symmetry, axis, around object, reference",
+            BindBones => {
+                "skeleton, rig, skin, skinning, weights, bones, attach, deform, bend, character"
+            }
+            BindRigid => "skeleton, rig, parent, attach, bones, follow",
+            Unbind => "skeleton, rig, detach, release, bones, skin",
+            AutoBind => {
+                "skeleton, rig, automatic, bind, attach, bones, skin, bend, follow, character"
+            }
+            AutoWeights => "skeleton, rig, automatic, weights, skin, bend, reset, bones",
+            ToggleBones => "skeleton, rig, bones, show, hide",
+            RigEdit => "skeleton, rig, setup, rest pose, bind pose, bones",
+            PinBone => "skeleton, ik, inverse kinematics, lock, anchor, pin, bones",
             ToggleHidden => "visibility, hide, show, invisible",
             ToggleLocked => "lock, unlock, freeze, protect",
             Rename => "name, label",
@@ -412,6 +432,7 @@ impl Cmd {
                     T::Zoom => "magnify, magnifier",
                     T::Hand => "pan, scroll, move view",
                     T::Artboard => "page, frame, canvas",
+                    T::Bone => "skeleton, rig, armature, joint, ik, fk, character, puppet",
                 }
             }
             Opacity(_) => "transparency, alpha, fade",
@@ -463,6 +484,32 @@ impl Cmd {
             FlipH => m("Flip Horizontal", icon::FLIP_HORIZONTAL, &[ks!(SHIFT, H)], C::Object, Canvas),
             FlipV => m("Flip Vertical", icon::FLIP_VERTICAL, &[ks!(SHIFT, V)], C::Object, Canvas),
             MirrorAround => m("Mirror Around Object…", icon::SWAP, &[ks!(ALT_SHIFT, M)], C::Object, Canvas),
+            BindBones => m(
+                "Bind to Bones",
+                icon::BONE,
+                &[ks!(CMD_SHIFT, J)],
+                C::Object,
+                Canvas,
+            ),
+            BindRigid => m("Bind to Bones Rigidly", icon::BONE, &[], C::Object, Canvas),
+            Unbind => m(
+                "Unbind from Bones",
+                icon::LINK_BREAK,
+                &[],
+                C::Object,
+                Canvas,
+            ),
+            AutoBind => m("Auto Bind", icon::MAGIC_WAND, &[], C::Object, Canvas),
+            AutoWeights => m(
+                "Automatic Weights",
+                icon::SLIDERS_HORIZONTAL,
+                &[],
+                C::Object,
+                Canvas,
+            ),
+            PinBone => m("Pin Bone (IK)", icon::PUSH_PIN, &[], C::Object, Canvas),
+            RigEdit => m("Edit Bind Pose", icon::WRENCH, &[], C::View, Canvas),
+            ToggleBones => m("Bones", icon::BONE, &[], C::View, NoTextField),
             ToggleHidden => m("Hide / Show", icon::EYE_SLASH, &[ks!(CMD_SHIFT, H)], C::Object, Canvas),
             ToggleLocked => m("Lock / Unlock", icon::LOCK_SIMPLE, &[ks!(CMD_SHIFT, L)], C::Object, Canvas),
             Rename => m("Rename…", icon::PENCIL_SIMPLE, &[ks!(NONE, F2)], C::Object, Canvas),
@@ -586,6 +633,7 @@ impl Cmd {
                     crate::app::Tool::Zoom => &[ks!(NONE, Z)],
                     crate::app::Tool::Hand => &[ks!(NONE, H)],
                     crate::app::Tool::Artboard => &[ks!(NONE, F)],
+                    crate::app::Tool::Bone => &[ks!(NONE, J)],
                 };
                 m(t.name(), t.icon(), keys, C::Tools, Canvas)
             }
@@ -635,6 +683,12 @@ impl Cmd {
             DistributeH | DistributeV => n >= 3,
             Union | Subtract | Intersect | Exclude | MakeClip | MakeMask | MakeAlphaMask => n >= 2,
             ReleaseMask => sel_shapes().any(|s| s.mask.is_some()),
+            BindBones | BindRigid | AutoBind => {
+                sel_shapes().any(|s| s.bone.is_none()) && crate::rig::has_rig(&app.doc)
+            }
+            Unbind => app.selection_bound(),
+            AutoWeights => app.selection_skinned(),
+            PinBone => app.selection_has_bone(),
             AddAutoLayout => has && !(n == 1 && sel_shapes().any(|s| s.layout.is_some())),
             RemoveAutoLayout => sel_shapes().any(|s| s.layout.is_some()),
             EnvelopeWarp => has,
@@ -669,6 +723,15 @@ impl Cmd {
     pub fn checked(self, app: &App) -> Option<bool> {
         match self {
             Cmd::ToggleRulers => Some(app.ui.show_rulers),
+            Cmd::ToggleBones => Some(app.rig.show),
+            Cmd::RigEdit => Some(app.rig.edit),
+            Cmd::AutoWeights => Some(app.selection_auto_weights()),
+            Cmd::PinBone => Some(
+                app.selection
+                    .iter()
+                    .filter_map(|id| app.doc.get(*id)?.bone)
+                    .any(|b| b.pin),
+            ),
             Cmd::ToggleTimeline => Some(app.settings.show_timeline),
             Cmd::AgentChat => Some(app.ui.agent_chat.open),
             Cmd::ToggleStudio => Some(app.ui.show_studio),
@@ -745,6 +808,17 @@ impl Cmd {
             FlipH => app.flip(true),
             FlipV => app.flip(false),
             MirrorAround => app.start_mirror(),
+            BindBones => app.bind_selection(false),
+            BindRigid => app.bind_selection(true),
+            Unbind => app.unbind_selection(),
+            AutoBind => app.auto_bind_selection(),
+            AutoWeights => {
+                let on = !app.selection_auto_weights();
+                app.set_auto_weights(on);
+            }
+            ToggleBones => app.rig.show = !app.rig.show,
+            RigEdit => app.rig.edit = !app.rig.edit,
+            PinBone => app.toggle_pin(),
             ToggleHidden => app.toggle_hidden(),
             ToggleLocked => app.toggle_locked(),
             Rename => {

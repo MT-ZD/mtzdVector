@@ -121,45 +121,44 @@ fn contents(app: &mut App, ui: &mut Ui) {
         cmd_item(ui, app, Cmd::AgentMention);
         ui.separator();
     }
-    cmd_items(ui, app, &[Cmd::Cut, Cmd::Copy, Cmd::CopySvg, Cmd::CopyPng, Cmd::Paste, Cmd::PasteHere]);
-    ui.separator();
-    cmd_items(ui, app, &[Cmd::CopyStyle, Cmd::PasteStyle]);
-    ui.separator();
+    cmd_items(ui, app, &[Cmd::Cut, Cmd::Copy, Cmd::Paste]);
+    sub(ui, app, icon::CLIPBOARD, "Copy & Paste", &[Cmd::CopySvg, Cmd::CopyPng, Cmd::PasteHere, Cmd::CopyStyle, Cmd::PasteStyle]);
     cmd_items(ui, app, &[Cmd::Duplicate, Cmd::Delete]);
     ui.separator();
-    cmd_items(ui, app, &[Cmd::Group, Cmd::Ungroup]);
+    // Grouping and components: only what applies.
+    cmd_item(ui, app, Cmd::Group);
+    if Cmd::Ungroup.enabled(app) {
+        cmd_item(ui, app, Cmd::Ungroup);
+    }
     if app.has_instance_selected() {
-        cmd_items(ui, app, &[Cmd::GoToMain, Cmd::ResetInstance, Cmd::DetachInstance]);
+        sub(ui, app, icon::DIAMONDS_FOUR, "Component", &[Cmd::GoToMain, Cmd::ResetInstance, Cmd::DetachInstance]);
     } else {
         cmd_item(ui, app, Cmd::CreateComponent);
     }
     ui.separator();
     submenu(ui, icon::STACK, "Arrange", |ui| cmd_items(ui, app, &ARRANGE));
     submenu(ui, icon::ALIGN_LEFT, "Align", |ui| menubar::align_menu(ui, app));
+    sub(ui, app, icon::FLIP_HORIZONTAL, "Transform", &[Cmd::FlipH, Cmd::FlipV, Cmd::MirrorAround]);
     submenu(ui, icon::UNITE, "Boolean", |ui| menubar::boolean_menu(ui, app));
-    ui.separator();
-    cmd_items(ui, app, &[Cmd::FlipH, Cmd::FlipV, Cmd::MirrorAround]);
-    ui.separator();
+    sub(ui, app, icon::CROP, "Clip & Mask", &[Cmd::MakeClip, Cmd::ReleaseClip, Cmd::MakeMask, Cmd::MakeAlphaMask, Cmd::ReleaseMask]);
+    sub(ui, app, icon::BEZIER_CURVE, "Path", &[Cmd::ConvertToCurves, Cmd::ExpandStroke, Cmd::ExpandOutlines, Cmd::ExpandLive, Cmd::ReleaseLive, Cmd::Flatten, Cmd::OffsetPath, Cmd::SimplifyPath, Cmd::ReversePath]);
+    sub(ui, app, icon::TEXT_T, "Text", &[Cmd::TextOnPath, Cmd::ReleaseTextPath, Cmd::LinkTextFrames, Cmd::UnlinkTextFrames]);
     let bitmap = app.selection.len() == 1 && app.selected_shapes().iter().any(|s| matches!(s.fill, Some(crate::document::Paint::Image(_))));
     if bitmap {
         cmd_item(ui, app, Cmd::TraceImage);
     }
-    cmd_items(ui, app, &[Cmd::ConvertToCurves, Cmd::ExpandStroke, Cmd::ExpandOutlines]);
-    let extra: Vec<Cmd> = [Cmd::ExpandLive, Cmd::ReleaseLive, Cmd::Flatten, Cmd::MakeClip, Cmd::ReleaseClip, Cmd::ReleaseMask, Cmd::TextOnPath, Cmd::ReleaseTextPath, Cmd::LinkTextFrames, Cmd::UnlinkTextFrames].into_iter().filter(|c| c.enabled(app)).collect();
-    if !extra.is_empty() {
-        cmd_items(ui, app, &extra);
-    }
-    let path_ops: Vec<Cmd> = [Cmd::OffsetPath, Cmd::SimplifyPath, Cmd::ReversePath].into_iter().filter(|c| c.enabled(app)).collect();
-    if !path_ops.is_empty() {
-        submenu(ui, icon::PATH, "Path", |ui| {
-            ui.set_min_width(180.0);
-            cmd_items(ui, app, &path_ops);
-        });
+    if crate::rig::has_rig(&app.doc) {
+        // Bones and art together: binding them is what's wanted.
+        if app.selection_has_bone() && !app.selection_all_bones() {
+            cmd_item(ui, app, Cmd::AutoBind);
+        }
+        sub(ui, app, icon::BONE, "Bones", &[Cmd::AutoBind, Cmd::BindBones, Cmd::BindRigid, Cmd::Unbind, Cmd::AutoWeights, Cmd::PinBone]);
     }
     ui.separator();
     let hidden = app.selected_shapes().iter().all(|s| !s.visible);
     menubar::cmd_item_labeled(ui, app, Cmd::ToggleHidden, Some(if hidden { "Show" } else { "Hide" }));
-    menubar::cmd_item_labeled(ui, app, Cmd::ToggleLocked, Some("Lock"));
+    let locked = app.selected_shapes().iter().all(|s| s.locked);
+    menubar::cmd_item_labeled(ui, app, Cmd::ToggleLocked, Some(if locked { "Unlock" } else { "Lock" }));
     cmd_item(ui, app, Cmd::Rename);
     let hits = app.ui.ctx_menu.as_ref().map(|m| m.hits.clone()).unwrap_or_default();
     if !hits.is_empty() {
@@ -181,6 +180,18 @@ fn contents(app: &mut App, ui: &mut Ui) {
             }
         });
     }
+}
+
+/// A submenu of the commands of `cmds` that apply now; none: no submenu.
+fn sub(ui: &mut Ui, app: &mut App, glyph: &str, label: &str, cmds: &[Cmd]) {
+    let on: Vec<Cmd> = cmds.iter().copied().filter(|c| c.enabled(app)).collect();
+    if on.is_empty() {
+        return;
+    }
+    submenu(ui, glyph, label, |ui| {
+        ui.set_min_width(200.0);
+        cmd_items(ui, app, &on);
+    });
 }
 
 fn header(ui: &mut Ui, text: &str) {

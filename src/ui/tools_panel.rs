@@ -64,6 +64,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             simple(ui, app, Tool::Select);
             simple(ui, app, Tool::Node);
             simple(ui, app, Tool::Artboard);
+                simple(ui, app, Tool::Bone);
             group_sep(ui);
             simple(ui, app, Tool::Pen);
             simple(ui, app, Tool::Pencil);

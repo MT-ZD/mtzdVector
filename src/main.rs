@@ -15,6 +15,7 @@ mod cli_export;
 mod library;
 mod print;
 mod artboards;
+mod bones;
 mod boolean;
 mod canvas;
 mod color;
@@ -40,6 +41,7 @@ mod prim_handles;
 mod prims;
 mod recent;
 mod render;
+mod rig;
 mod session;
 mod settings;
 mod snap;
@@ -245,6 +247,8 @@ mod tests_text;
 mod tests_paint;
 #[cfg(test)]
 mod tests_print;
+#[cfg(test)]
+mod tests_rig;
 #[cfg(test)]
 mod tests_workflow;
 #[cfg(test)]

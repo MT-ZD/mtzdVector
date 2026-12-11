@@ -40,6 +40,8 @@ pub enum Tool {
     Zoom,
     Hand,
     Artboard,
+    /// Draws bones (chains from a bone's tail) and poses them.
+    Bone,
 }
 
 impl Tool {
@@ -65,6 +67,7 @@ impl Tool {
             Tool::Zoom => icon::MAGNIFYING_GLASS,
             Tool::Hand => icon::HAND,
             Tool::Artboard => icon::FRAME_CORNERS,
+            Tool::Bone => icon::BONE,
         }
     }
 
@@ -91,6 +94,7 @@ impl Tool {
             Tool::Zoom => "Zoom",
             Tool::Hand => "Hand",
             Tool::Artboard => "Artboard",
+            Tool::Bone => "Bone",
         }
     }
 
@@ -120,6 +124,7 @@ impl Tool {
             Tool::Zoom => "Click to zoom in · Alt+click to zoom out · Drag a rectangle to zoom to it",
             Tool::Hand => "Drag to pan · Ctrl+scroll or pinch to zoom",
             Tool::Artboard => "Drag on empty canvas to add an artboard · Drag an artboard to move it with its artwork · Alt+drag clones it · Drag the handles to resize",
+            Tool::Bone => "Drag to draw a bone · Drag from a bone's tail to chain the next one · Drag a bone to turn it · Drag a tail to pose the chain (IK) · Alt: move without posing",
         }
     }
 }
@@ -190,6 +195,30 @@ pub enum Drag {
     /// edge), the grabbed `edge` coordinate, `bbox` and `start` in the
     /// selection `frame`'s local space.
     Shear { horizontal: bool, edge: f64, frame: Affine, bbox: Rect, start: Point, originals: Vec<Shape> },
+    /// Bone tool: drawing bone `id` (0 until the drag starts) from `head`,
+    /// inside bone `parent` (chained from its tail).
+    BoneNew {
+        head: Point,
+        parent: Option<u64>,
+        id: u64,
+    },
+    /// Turning bone `id` about its head (its children follow): `original`
+    /// is the bone with its subtree as the drag started.
+    BoneTurn {
+        start: Point,
+        original: Shape,
+    },
+    /// Posing a chain by its tail (IK): `top` is the chain's outermost bone
+    /// (with everything inside) as the drag started.
+    BoneIk {
+        id: u64,
+        top: Shape,
+    },
+    /// Moving bone `id` (with its subtree).
+    BoneMove {
+        start: Point,
+        original: Shape,
+    },
 }
 
 /// An active snap: the aligned line plus what it snapped to.
@@ -388,6 +417,8 @@ pub struct App {
     pub mirror_pick: Option<crate::mirror::Pick>,
     /// Mirror Around Object options, kept between uses.
     pub mirror: crate::mirror::Options,
+    /// Skeletons: bones shown, editing the bind pose.
+    pub rig: crate::rig::RigState,
     pub settings: crate::settings::Settings,
     /// Built-in plugins (see `plugins`).
     pub plugins: crate::plugins::PluginHost,
@@ -541,6 +572,7 @@ impl App {
             last_dup: None,
             mirror_pick: None,
             mirror: Default::default(),
+            rig: Default::default(),
             settings: Default::default(),
             plugins: crate::plugins::PluginHost::new(),
             settings_saved: Default::default(),
@@ -610,6 +642,10 @@ impl App {
     /// primitive or text gets an oriented box; otherwise it's the axis-aligned
     /// bounds.
     pub fn sel_frame(&mut self) -> Option<(Affine, Rect)> {
+        // Bones are posed by their own handles, not a box.
+        if self.selection_all_bones() {
+            return None;
+        }
         if self.selection.len() == 1 {
             if let Some(s) = self.doc.get(self.selection[0]).cloned() {
                 if !matches!(s.kind, ShapeKind::Path(_)) {

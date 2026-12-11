@@ -103,16 +103,16 @@ fn handle_cursor(h: Handle) -> CursorIcon {
     }
 }
 
-struct Input {
-    pos: Option<Pos2>,
+pub(crate) struct Input {
+    pub(crate) pos: Option<Pos2>,
     pressed: bool,
     released: bool,
     down: bool,
     double: bool,
     triple: bool,
-    shift: bool,
-    alt: bool,
-    cmd: bool,
+    pub(crate) shift: bool,
+    pub(crate) alt: bool,
+    pub(crate) cmd: bool,
 }
 
 impl App {
@@ -606,7 +606,18 @@ impl App {
         // Hover state & cursors.
         if resp.hovered() && self.press.is_none() {
             self.hover = if matches!(self.tool, Tool::Select | Tool::Node | Tool::Corner | Tool::Text | Tool::FrameText) { if self.tool == Tool::Select { self.pick(p, inp.cmd) } else { self.hit_shape(p) } } else { None };
+            let on_bone = self.bone_at(pos);
             match self.tool {
+                Tool::Bone => ui.ctx().set_cursor_icon(match on_bone {
+                    Some((_, crate::bones::Part::Tail)) => CursorIcon::Crosshair,
+                    Some(_) => CursorIcon::Grab,
+                    None => CursorIcon::Crosshair,
+                }),
+                Tool::Select if on_bone.is_some() => {
+                    self.rotate_hover = false;
+                    self.shear_hover = None;
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
                 Tool::Select => {
                     self.rotate_hover = false;
                     self.shear_hover = None;
@@ -681,6 +692,7 @@ impl App {
     fn on_press(&mut self, p: Point, sp: Pos2, inp: &Input) {
         match self.tool {
             Tool::Select => self.select_press(p, sp, inp),
+            Tool::Bone => self.bone_tool_press(p, sp, inp),
             Tool::Node => self.node_press(p, sp, inp),
             Tool::Pen => self.pen_press(p, sp, inp),
             Tool::Rect | Tool::Ellipse | Tool::Star | Tool::Polygon | Tool::Prim(_) => {
@@ -729,6 +741,9 @@ impl App {
         if let Drag::Create { start, id: 0 } = self.drag {
             let id = self.begin_create(start);
             self.drag = Drag::Create { start, id };
+            return;
+        }
+        if self.bone_drag_start() {
             return;
         }
         match &self.drag {
@@ -1034,6 +1049,10 @@ impl App {
                     return;
                 }
             }
+            Drag::BoneNew { .. }
+            | Drag::BoneTurn { .. }
+            | Drag::BoneIk { .. }
+            | Drag::BoneMove { .. } => self.bone_drag(&drag, p, inp),
             _ => {}
         }
         self.drag = drag;
@@ -1046,6 +1065,10 @@ impl App {
         }
         if matches!(drag, Drag::Pivot) {
             self.snap_guides.clear();
+        }
+        if let Drag::BoneNew { .. } = drag {
+            self.bone_release(drag, p);
+            return;
         }
         match drag {
             Drag::ZoomRect { start } => {
@@ -1340,6 +1363,10 @@ impl App {
         }
         if let Some((id, i)) = self.prim_handle_at(sp) {
             self.drag = Drag::PrimHandle { id, i };
+            return;
+        }
+        // Bones: turned by the body, posed by the tail (IK).
+        if self.bone_press(p, sp, inp) {
             return;
         }
         // Clicking elsewhere ends gradient editing.
@@ -2244,6 +2271,7 @@ impl App {
         self.paint_guides(painter, self.canvas_rect);
         self.with_plugins(|h, app| h.canvas_overlay(app, painter));
         self.paint_mirror(painter);
+        self.paint_bones(painter);
 
         // Inside a boolean: show every sibling's outline (subtracted shapes
         // are otherwise invisible).
@@ -2296,7 +2324,7 @@ impl App {
         // Hover outline.
         if let Some(h) = self.hover {
             if !self.selection.contains(&h) && self.press.is_none() {
-                if let Some(s) = self.doc.get(h).cloned() {
+                if let Some(s) = self.doc.get(h).cloned().filter(|s| s.bone.is_none()) {
                     let stroke = Stroke::new(1.5, comp_col(self, h));
                     self.outline_visible(painter, &s, stroke, None);
                 }
@@ -2310,6 +2338,10 @@ impl App {
             let boxes_only = self.selection.len() > 1000;
             for id in self.selection.clone() {
                 let id = &id;
+                // Bones show selected in the skeleton overlay.
+                if self.doc.get(*id).is_some_and(|s| s.bone.is_some()) {
+                    continue;
+                }
                 let Some(c) = self.cache.get(*id) else { continue };
                 let Some(b) = c.bounds else { continue };
                 let r = self.view.rect_to_screen(b);
@@ -2817,7 +2849,7 @@ impl App {
     }
 
     /// Snap a pointer position while drawing or resizing (Ctrl disables).
-    fn snap_pointer(&mut self, p: Point, inp: &Input, exclude: &[u64]) -> Point {
+    pub(crate) fn snap_pointer(&mut self, p: Point, inp: &Input, exclude: &[u64]) -> Point {
         if inp.cmd {
             self.snap_guides.clear();
             return p;

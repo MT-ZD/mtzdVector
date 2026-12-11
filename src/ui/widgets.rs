@@ -647,6 +647,34 @@ pub fn dropdown<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, sele
     egui::ComboBox::from_id_salt(id).selected_text(selected).width(width).height(320.0).show_ui(ui, add).inner
 }
 
+/// [`dropdown`] exactly `width` wide: a longer current value is cut with
+/// "…" instead of widening it (rows that must fit a narrow window).
+pub fn dropdown_fit<R>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    selected: impl Into<egui::WidgetText>,
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    // The text is cut against the space left: give it just this box.
+    let h = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(
+        vec2(width, h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_max_width(width);
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(selected)
+                .width(width)
+                .truncate()
+                .height(320.0)
+                .show_ui(ui, add)
+                .inner
+        },
+    )
+    .inner
+}
+
 /// Label + slider + value, compact.
 pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
     prop_row(ui, label, |ui| {

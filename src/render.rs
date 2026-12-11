@@ -1212,6 +1212,17 @@ pub fn compute_outline(shape: &Shape, fonts: &mut FontManager) -> (BezPath, Opti
         // A group's outline is all of its children's (for bounds and outlines).
         ShapeKind::Group { children } => {
             let mut p = BezPath::new();
+            // A bone: its own outline (an empty bone still has bounds).
+            if let Some(b) = &shape.bone {
+                let d = b.tail - b.head;
+                let n = kurbo::Vec2::new(-d.y, d.x) * 0.1;
+                let m = b.head + d * 0.18;
+                p.move_to(b.head);
+                p.line_to(m + n);
+                p.line_to(b.tail);
+                p.line_to(m - n);
+                p.close_path();
+            }
             for c in children.iter().filter(|c| c.visible) {
                 p.extend(compute_outline(c, fonts).0.iter());
             }

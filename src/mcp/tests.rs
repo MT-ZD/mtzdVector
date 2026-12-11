@@ -537,3 +537,66 @@ fn touched_lists_created_changed_and_deleted() {
     assert!(!touched.contains(&b));
     assert_eq!(deleted, 1);
 }
+
+#[test]
+fn rig_tool_builds_binds_and_poses() {
+    let mut a = app();
+    let r = call(&mut a, "rig", json!({"action": "add_bone", "points": [[100, 300], [300, 300], [500, 300]], "names": ["Upper", "Lower"]})).unwrap();
+    let ids: Vec<u64> = r["bones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(r["bones"][1]["parent"], json!(ids[0]));
+    assert_eq!(r["bones"][1]["name"], "Lower");
+    let arm = call(&mut a, "add_svg", json!({"svg": "<svg xmlns='http://www.w3.org/2000/svg'><path id='arm' d='M100 290 L300 290 L500 290 L500 310 L300 310 L100 310 Z'/></svg>"})).unwrap();
+    let arm_id = arm["created"][0]["id"]
+        .as_u64()
+        .or_else(|| arm["shapes"][0]["id"].as_u64())
+        .or_else(|| arm["ids"][0].as_u64())
+        .unwrap_or_else(|| panic!("{arm}"));
+
+    let r = call(&mut a, "rig", json!({"action": "bind", "ids": [arm_id]})).unwrap();
+    assert_eq!(r["bound"][0]["mode"], "bends", "{r}");
+    // Keyed at 1 s: the lower bone points down.
+    let r = call(
+        &mut a,
+        "rig",
+        json!({"action": "pose", "t": 1, "angles": [{"id": ids[1], "angle": 90}]}),
+    )
+    .unwrap();
+    assert!(
+        (r["bones"][0]["angle"].as_f64().unwrap() - 90.0).abs() < 1e-6,
+        "{r}"
+    );
+    a.anim_seek(0.0);
+    assert!(
+        a.doc.get(ids[1]).unwrap().bone.unwrap().angle().abs() < 1e-9,
+        "back at rest at 0"
+    );
+    a.anim_seek(1.0);
+    assert!(
+        (a.doc.get(ids[1]).unwrap().bone.unwrap().tail - kurbo::Point::new(300.0, 500.0)).hypot()
+            < 1e-6
+    );
+    // IK: the wrist reaches a point.
+    let r = call(
+        &mut a,
+        "rig",
+        json!({"action": "pose", "reach": [{"id": ids[1], "to": [350, 250]}]}),
+    )
+    .unwrap();
+    let tail = &r["bones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == json!(ids[1]))
+        .unwrap()["tail"];
+    assert!(
+        (tail[0].as_f64().unwrap() - 350.0).abs() < 0.6
+            && (tail[1].as_f64().unwrap() - 250.0).abs() < 0.6,
+        "{r}"
+    );
+    assert!(call(&mut a, "help", json!({"topic": "rig"})).is_ok());
+}

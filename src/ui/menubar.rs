@@ -149,6 +149,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.separator();
                     cmd_items(ui, app, &[Cmd::FlipH, Cmd::FlipV, Cmd::MirrorAround]);
                     ui.separator();
+                    cmd_items(ui, app, &[Cmd::AutoBind, Cmd::BindBones, Cmd::BindRigid, Cmd::Unbind, Cmd::AutoWeights, Cmd::PinBone]);
+                    ui.separator();
                     cmd_items(ui, app, &[Cmd::ToggleHidden, Cmd::ToggleLocked, Cmd::Rename]);
                     ui.separator();
                     submenu(ui, icon::FRAME_CORNERS, "Artboards", |ui| {
@@ -179,7 +181,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.separator();
                     cmd_item(ui, app, Cmd::ToggleOutline);
                     ui.separator();
-                    cmd_items(ui, app, &[Cmd::ToggleRulers, Cmd::ToggleTimeline, Cmd::PlayPause, Cmd::ToggleGuides, Cmd::ToggleGrid, Cmd::ToggleSnap, Cmd::ClearGuides]);
+                    cmd_items(ui, app, &[Cmd::ToggleRulers, Cmd::ToggleTimeline, Cmd::PlayPause, Cmd::ToggleGuides, Cmd::ToggleGrid, Cmd::ToggleSnap, Cmd::ClearGuides, Cmd::ToggleBones, Cmd::RigEdit]);
                     ui.separator();
                     cmd_item(ui, app, Cmd::ToggleStudio);
                 });

@@ -839,6 +839,14 @@ fn write(s: &mut Shape, p: Prop, v: Value) {
 
 /// Points that move exactly with the shape under an affine transform.
 pub fn points(s: &Shape, out: &mut Vec<Point>) {
+    // A bone: a cross centred on its head (the pivot it turns about), long
+    // enough both ways for a rotation to show (its children move on their own).
+    if let Some(b) = &s.bone {
+        let d = b.tail - b.head;
+        let n = Vec2::new(-d.y, d.x);
+        out.extend([b.tail, b.head - d, b.head + n, b.head - n]);
+        return;
+    }
     match &s.kind {
         ShapeKind::Path(pd) => {
             for sp in &pd.subpaths {
@@ -932,7 +940,7 @@ fn offset(s: &Shape, t: f64, old: Option<&OldAnims>) -> (Vec2, usize) {
     let e = origin_of(a.as_ref());
     let pivot_shift = e - (x.linear() * e.to_point()).to_vec2();
     let (mut sum, mut n) = (Vec2::ZERO, 0usize);
-    match s.kind.children() {
+    match s.kind.children().filter(|_| s.bone.is_none()) {
         Some(children) => {
             for c in children {
                 let (o, k) = offset(c, t, old);
@@ -1025,11 +1033,21 @@ fn subtree_animated(s: &Shape, old: Option<&OldAnims>) -> bool {
 }
 
 fn transition_doc(doc: &mut Document, t1: f64, t2: f64, old: Option<&OldAnims>) {
+    let rig = crate::rig::has_rig(doc);
+    let before = if rig {
+        crate::rig::bones(doc)
+    } else {
+        Default::default()
+    };
     let ids: Vec<u64> = doc.shapes().iter().filter(|s| subtree_animated(s, old)).map(|s| s.id).collect();
     for id in ids {
         let Some(mut s) = doc.get(id).cloned() else { continue };
         transition(&mut s, Affine::IDENTITY, t1, t2, old);
         doc.replace(s);
+    }
+    // Bound art goes where its bones went.
+    if rig {
+        crate::rig::follow(&before, doc, &|_| false, false);
     }
 }
 
@@ -1135,13 +1153,15 @@ fn capture(b: &Shape, s: &mut Shape, o_old: Affine, o_new: Affine, t: f64, recor
     // edited layer is inside, the change is the child's.
     let inside = |id: u64| s.kind.children().is_some_and(|c| c.iter().any(|c| contains(c, id)));
     let delegated = !focus.contains(&s.id) && focus.iter().any(|f| inside(*f));
+    // Bound art: the bones place it, its own moves aren't keyed.
+    let bound = s.bind.is_some();
     let moved = if delegated { None } else { fit(&pb, &ps) };
     let has_xf = s.anim.as_deref().and_then(|a| a.track(Prop::Transform)).is_some();
     let x_old = b.anim.as_deref().and_then(|a| a.xf_at(t)).unwrap_or_default();
     let pivot = o_old.inverse() * centroid(&pb) - offset(b, t, None).0 + origin_of(b.anim.as_deref());
     let a_old = x_old.affine(pivot);
     let changed = moved.filter(|m| !near_identity(*m));
-    let keyed_move = changed.is_some() && (has_xf || record) && !offset_moves;
+    let keyed_move = changed.is_some() && (has_xf || record) && !offset_moves && !bound;
     let child_new = match (changed, moved) {
         (Some(m), _) if keyed_move => {
             let a_new = o_new.inverse() * m * o_old * a_old;
@@ -1178,7 +1198,7 @@ fn capture(b: &Shape, s: &mut Shape, o_old: Affine, o_new: Affine, t: f64, recor
             }
         }
     }
-    for p in Prop::ALL.into_iter().filter(|p| *p != Prop::Transform) {
+    for p in Prop::ALL.into_iter().filter(|p| *p != Prop::Transform && !(bound && *p == Prop::Shape)) {
         let (vb, vs) = match p {
             Prop::Shape => (rest_shape(b, o_old * a_old), rest_shape(s, child_new)),
             _ => (read(b, p), read(s, p)),
@@ -1303,6 +1323,30 @@ pub fn at_rest(doc: &Document, id: u64) -> Option<Shape> {
 
 fn contains(s: &Shape, id: u64) -> bool {
     s.id == id || s.kind.children().is_some_and(|c| c.iter().any(|c| contains(c, id)))
+}
+
+/// Take in the edits made since `base` (the document at the last sync):
+/// key them (when animated), and move art bound to bones that moved.
+pub fn sync_edits(
+    base: &Document,
+    doc: &mut Document,
+    record: bool,
+    offset_moves: bool,
+    focus: &[u64],
+    rig_edit: bool,
+) {
+    if doc.animation.is_some() {
+        capture_edits(base, doc, record, offset_moves, focus);
+    }
+    if crate::rig::has_rig(doc) {
+        let edited = crate::rig::changed_ids(base, doc);
+        crate::rig::follow(
+            &crate::rig::bones(base),
+            doc,
+            &|id| edited.contains(&id),
+            rig_edit,
+        );
+    }
 }
 
 /// Key the edits made since `base` (the document at the last sync).
@@ -1562,6 +1606,13 @@ pub fn onion_paths(doc: &Document, t: f64, fonts: &mut crate::fonts::FontManager
         if !s.visible || !(inside || subtree_animated(s, None)) {
             return;
         }
+        if s.bone.is_some() {
+            // Its children only (the bone itself draws nothing).
+            for c in s.kind.children().into_iter().flatten() {
+                walk(c, true, fonts, out);
+            }
+            return;
+        }
         let inside = inside || s.anim.is_some();
         match s.kind.children() {
             Some(children) if !matches!(s.kind, ShapeKind::Compound { .. }) => {
@@ -1770,9 +1821,9 @@ impl crate::app::App {
         let uid = self.doc_uid;
         match &self.anim.base {
             Some((u, b)) if *u == uid && b.revision() == self.doc.revision() && b.animation == self.doc.animation => return,
-            Some((u, b)) if *u == uid && self.doc.animation.is_some() => {
+            Some((u, b)) if *u == uid => {
                 let b = b.clone();
-                capture_edits(&b, &mut self.doc, self.anim.record, self.anim.offset_moves, &self.selection);
+                sync_edits(&b, &mut self.doc, self.anim.record, self.anim.offset_moves, &self.selection, self.rig.edit);
             }
             _ => {}
         }

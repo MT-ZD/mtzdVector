@@ -39,6 +39,8 @@ pub struct ChatUi {
     dismissed: Option<String>,
     /// Put the cursor in the message box next frame.
     pub focus_input: bool,
+    /// Height of the message box area last frame (the list gets the rest).
+    composer_h: f32,
     /// What each mtzd-vector tool call did: tool call id -> (touched, deleted).
     claimed: HashMap<String, (Vec<u64>, usize)>,
     claimed_seqs: HashSet<u64>,
@@ -167,14 +169,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let builder = egui::ViewportBuilder::default().with_title("Agent · mtzdVector").with_app_id("pro.mtzd.MtzdVector").with_inner_size([460.0, 680.0]).with_min_inner_size([320.0, 320.0]);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("agent_chat"), builder, |ui, class| {
         if class == egui::ViewportClass::EmbeddedWindow {
-            // egui put it in a window inside the main one.
-            body(ui, &mut st, chat.as_ref(), &info, &mut actions);
+            // egui put it in a window inside the main one: it grows to fit,
+            // so give it the height the OS window would have.
+            ui.set_height(640.0_f32.min(ui.ctx().content_rect().height() - 60.0));
+            body(ui, &mut st, chat.as_ref().map(|c| &c.client), chat.as_ref().map(|c| &c.log), &info, &mut actions);
             return;
         }
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, theme::BG_PANEL);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(10.0)));
-        body(&mut inner, &mut st, chat.as_ref(), &info, &mut actions);
+        body(&mut inner, &mut st, chat.as_ref().map(|c| &c.client), chat.as_ref().map(|c| &c.log), &info, &mut actions);
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             open = false;
         }
@@ -429,14 +433,18 @@ pub fn selection_summary(app: &mut App) -> (String, usize) {
     (format!("The user has {n} shape(s) selected in mtzdVector (document coordinates):\n{}", lines.join("\n")), n)
 }
 
-fn body(ui: &mut Ui, st: &mut ChatUi, chat: Option<&Chat>, info: &Info, actions: &mut Vec<Action>) {
-    let client = chat.map(|c| &c.client);
+fn body(ui: &mut Ui, st: &mut ChatUi, client: Option<&Client>, log: Option<&std::collections::VecDeque<String>>, info: &Info, actions: &mut Vec<Action>) {
     header(ui, st, client, actions);
     if info.canvas_warning {
         ui.label(RichText::new(format!("{}  The agent can't edit this window: turn on \"Let AI agents use this window\" in Preferences", icon::WARNING)).size(theme::FONT_SM).color(TEXT_DIM));
     }
     ui.separator();
-    let composer_h = 112.0 + info.candidates.len().min(PICKER_ROWS) as f32 * 24.0;
+    // The list takes what the message box (as tall as last frame) leaves.
+    let composer_h = if st.composer_h > 0.0 {
+        st.composer_h
+    } else {
+        90.0
+    };
     let list_h = (ui.available_height() - composer_h).max(80.0);
     egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -485,14 +493,20 @@ fn body(ui: &mut Ui, st: &mut ChatUi, chat: Option<&Chat>, info: &Info, actions:
             }
         }
         if st.show_log
-            && let Some(ch) = chat
+            && let Some(log) = log
         {
             ui.label(RichText::new("Agent log").size(theme::FONT_SM).strong().color(TEXT_DIM));
-            let text: String = ch.log.iter().map(|l| format!("{l}\n")).collect();
+            let text: String = log.iter().map(|l| format!("{l}\n")).collect();
             ui.add(egui::Label::new(RichText::new(if text.is_empty() { "(empty)".into() } else { text }).monospace().size(10.5).color(TEXT_DIM)).wrap());
         }
     });
+    let top = ui.cursor().top();
     composer(ui, st, client, info, actions);
+    let h = ui.min_rect().bottom() - top;
+    if (h - st.composer_h).abs() > 0.5 {
+        st.composer_h = h;
+        ui.ctx().request_repaint();
+    }
 }
 
 fn header(ui: &mut Ui, st: &mut ChatUi, client: Option<&Client>, actions: &mut Vec<Action>) {
@@ -531,39 +545,49 @@ fn header(ui: &mut Ui, st: &mut ChatUi, client: Option<&Client>, actions: &mut V
     if let Some(c) = client
         && !c.config.is_empty()
     {
-        ui.horizontal_wrapped(|ui| {
-            for o in &c.config {
-                let current = o.values.iter().find(|v| v.0 == o.current).map(|v| v.1.clone()).unwrap_or_else(|| o.current.clone());
-                let glyph = match o.category.as_str() {
-                    "mode" => icon::SHIELD_CHECK,
-                    "model" => icon::CPU,
-                    "thought_level" => icon::BRAIN,
-                    _ => icon::SLIDERS_HORIZONTAL,
-                };
-                let mut r = None;
-                let scope = ui.scope(|ui| {
-                    r = super::widgets::dropdown(ui, ("acp_opt", &o.id), format!("{glyph}  {current}"), 136.0, |ui| {
-                        let mut pick = None;
-                        for (v, name, desc) in &o.values {
-                            let mut r = ui.selectable_label(*v == o.current, name);
-                            if !desc.is_empty() {
-                                r = r.on_hover_text(desc);
+        // As many to a row as fit at 110 px or more, sharing it (each 200
+        // px at most); the rest on the next rows.
+        let gap = ui.spacing().item_spacing.x;
+        let avail = ui.available_width();
+        let fit = (((avail + gap) / (110.0 + gap)).floor() as usize).max(1);
+        let per_row = fit.min(c.config.len());
+        let per = ((avail - gap * (per_row as f32 - 1.0)) / per_row as f32).min(200.0).floor();
+        for row in c.config.chunks(per_row) {
+            ui.horizontal(|ui| {
+                for o in row {
+                    let current = o.values.iter().find(|v| v.0 == o.current).map(|v| v.1.clone()).unwrap_or_else(|| o.current.clone());
+                    let glyph = match o.category.as_str() {
+                        "mode" => icon::SHIELD_CHECK,
+                        "model" => icon::CPU,
+                        "thought_level" => icon::BRAIN,
+                        _ => icon::SLIDERS_HORIZONTAL,
+                    };
+                    let mut r = None;
+                    let scope = ui.scope(|ui| {
+                        r = super::widgets::dropdown_fit(ui, ("acp_opt", &o.id), format!("{glyph}  {current}"), per, |ui| {
+                            ui.set_min_width(per.max(160.0));
+                            let mut pick = None;
+                            for (v, name, desc) in &o.values {
+                                let mut r = ui.selectable_label(*v == o.current, name);
+                                if !desc.is_empty() {
+                                    r = r.on_hover_text(desc);
+                                }
+                                if r.clicked() {
+                                    pick = Some(v.clone());
+                                }
                             }
-                            if r.clicked() {
-                                pick = Some(v.clone());
-                            }
-                        }
-                        pick
+                            pick
+                        });
                     });
-                });
-                if !o.name.is_empty() {
-                    scope.response.on_hover_text(&o.name);
+                    if !o.name.is_empty() {
+                        scope.response.on_hover_text(&o.name);
+                    }
+                    if let Some(Some(v)) = r {
+                        actions.push(Action::SetOption(o.id.clone(), v));
+                    }
                 }
-                if let Some(Some(v)) = r {
-                    actions.push(Action::SetOption(o.id.clone(), v));
-                }
-            }
-        });
+            });
+        }
     }
 }
 
@@ -1042,4 +1066,89 @@ fn composer(ui: &mut Ui, st: &mut ChatUi, client: Option<&Client>, info: &Info, 
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A ready client offering the options Claude's adapter does.
+    fn client() -> Client {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let s = sent.clone();
+        let mut c = Client::new(
+            Box::new(move |v: &serde_json::Value| {
+                s.lock().unwrap().push(v.clone());
+                Ok(())
+            }),
+            "/tmp".into(),
+            vec![],
+            None,
+        );
+        c.start();
+        let reply = |c: &mut Client, r: serde_json::Value| {
+            let id = sent.lock().unwrap().last().unwrap()["id"].clone();
+            c.handle(json!({"jsonrpc": "2.0", "id": id, "result": r}));
+        };
+        reply(
+            &mut c,
+            json!({"protocolVersion": 1, "agentInfo": {"name": "x", "title": "Claude Agent"}}),
+        );
+        reply(
+            &mut c,
+            json!({"sessionId": "s1", "configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "d", "options": [{"value": "d", "name": "Default (recommended)"}]},
+            {"id": "t", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "d", "options": [{"value": "d", "name": "Default"}]},
+            {"id": "e", "name": "Effort", "type": "select", "currentValue": "off", "options": [{"value": "off", "name": "Off"}]}]}),
+        );
+        assert_eq!(c.state, State::Ready);
+        c
+    }
+
+    /// Laid out like the OS window: nothing reaches past its right edge.
+    #[test]
+    fn agent_window_fits_its_width() {
+        let c = client();
+        for w in [320.0_f32, 460.0, 600.0] {
+            let ctx = egui::Context::default();
+            super::super::theme::setup(&ctx);
+            let mut st = ChatUi::default();
+            let info = Info {
+                selected: 0,
+                attach: false,
+                canvas_warning: false,
+                candidates: Vec::new(),
+                names: HashMap::new(),
+                claimed: HashMap::new(),
+                undo_turn: false,
+                builtin: true,
+            };
+            let mut used = egui::Rect::NOTHING;
+            let mut inner_rect = egui::Rect::NOTHING;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, 680.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let rect = ui.max_rect();
+                    inner_rect = rect.shrink(10.0);
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
+                    body(&mut inner, &mut st, Some(&c), None, &info, &mut Vec::new());
+                    used = inner.min_rect();
+                });
+                out.textures_delta.clear();
+            }
+            assert!(
+                used.right() <= inner_rect.right() + 0.5,
+                "{w} px window: content reaches {} past {}",
+                used.right(),
+                inner_rect.right()
+            );
+        }
+    }
 }

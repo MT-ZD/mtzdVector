@@ -23,6 +23,7 @@ fn modifier_hints(t: Tool) -> &'static [(&'static str, &'static str)] {
         Tool::Text | Tool::FrameText => &[("Shift", "square frame")],
         Tool::Pen => &[("Shift", "45° angles"), ("Alt", "break handles while dragging"), ("Ctrl", "no snapping")],
         Tool::Artboard => &[("Shift", "square · constrain move"), ("Alt", "clone artboard")],
+        Tool::Bone => &[("Shift", "15° angles"), ("Alt", "move a bone")],
     }
 }
 

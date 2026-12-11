@@ -1775,6 +1775,12 @@ pub struct Shape {
     /// artboard under its centre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<u64>,
+    /// Groups: a bone of a skeleton (its child bones are its children).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bone: Option<crate::rig::Bone>,
+    /// Follows bones: rigidly, or skinned (a path bending between them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<Box<crate::rig::Bind>>,
 }
 
 /// `Shape::home` for "outside every artboard".
@@ -2174,6 +2180,8 @@ impl Shape {
             live: None,
             anim: None,
             home: None,
+            bone: None,
+            bind: None,
         }
     }
 
@@ -2205,6 +2213,9 @@ impl Shape {
                 }
                 // Warping commutes with the transform: the envelope and its
                 // sources follow, so the result stays in step.
+                if let Some(b) = &mut self.bone {
+                    (b.head, b.tail) = (t * b.head, t * b.tail);
+                }
                 if let Some(crate::paint_ops::LiveEffect::Warp(w)) = &mut self.live {
                     w.frame = t * w.frame;
                     for c in &mut w.sources {
@@ -2883,7 +2894,7 @@ impl Document {
         let parent = self.at_path_mut(&path[..path.len() - 1]);
         let Some(children) = parent.kind.children_mut() else { return None };
         let removed = children.remove(*path.last().unwrap());
-        let (empty, pid) = (children.is_empty(), parent.id);
+        let (empty, pid) = (children.is_empty() && parent.bone.is_none(), parent.id);
         if empty {
             self.remove(pid);
         }
@@ -3037,7 +3048,7 @@ impl Document {
         let parent = self.at_path_mut(&path[..path.len() - 1]);
         let children = parent.kind.children_mut()?;
         let removed = children.remove(*path.last().unwrap());
-        let (empty, pid, keep) = (children.is_empty(), parent.id, parent.component.is_some() || parent.layout.is_some());
+        let (empty, pid, keep) = (children.is_empty(), parent.id, parent.component.is_some() || parent.layout.is_some() || parent.bone.is_some());
         if empty && !keep {
             self.remove(pid);
         }

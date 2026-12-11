@@ -25,8 +25,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
     object_header(app, ui);
+    // Bones: their own section and keyable motion; no group settings.
+    if app.selection_all_bones() {
+        tool_section(app, ui);
+        super::rig_ui::sections(app, ui);
+        keyable(app, ui, &[Prop::Transform], transform::transform_section);
+        return;
+    }
     component_section(app, ui);
     tool_section(app, ui);
+    super::rig_ui::sections(app, ui);
     keyable(app, ui, &[Prop::Transform], transform::transform_section);
     layout_ui::auto_layout_section(app, ui);
     live_section(app, ui);
@@ -804,6 +812,7 @@ fn tool_section(app: &mut App, ui: &mut Ui) {
                 });
             });
         }
+        Tool::Bone => super::rig_ui::tool_ui(app, ui),
         Tool::ShapeBuilder => {
             widgets::section_icon(ui, "tool_builder", icon::UNITE, "Shape builder", |_| {}, |ui| {
                 widgets::segmented_width(ui, &mut app.builder_mode, &[(BuilderMode::Add, "Add"), (BuilderMode::Subtract, "Subtract"), (BuilderMode::New, "New")], ui.available_width());
@@ -837,6 +846,12 @@ fn object_header(app: &mut App, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (glyph, name, kind) = if n == 1 {
                     let kind = match &first.kind {
+                        ShapeKind::Group { children } if first.bone.is_some() => {
+                            match children.iter().filter(|c| c.bone.is_some()).count() {
+                                0 => "Bone".to_string(),
+                                n => format!("Bone · {n} child{}", if n == 1 { "" } else { "ren" }),
+                            }
+                        }
                         ShapeKind::Group { children } => {
                             let bg = first.layout.as_ref().and_then(|l| l.background).is_some_and(|b| children.iter().any(|c| c.id == b));
                             let what = match (&first.layout, &first.live) {

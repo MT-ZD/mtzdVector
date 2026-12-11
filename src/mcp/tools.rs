@@ -95,7 +95,24 @@ interface (any panel, dialog or option) is reachable with ui_tree + ui_click / u
 /// Longer guides, by topic.
 fn help(topic: &str) -> String {
     let t = topic.to_lowercase();
-    let topics: [(&str, &str); 7] = [
+    let topics: [(&str, &str); 8] = [
+        ("rig", "\
+SKELETONS (rig tool)
+- Bones are layers (groups with a head and a tail); a chain nests: each bone is inside its parent. \
+Turning a bone turns it about its head and its children follow.
+- rig {action: add_bone, head: [x, y], tail: [x, y], parent?, name?} or {points: [[x, y], …], names?, parent?} \
+for a chain end to end (shoulder, elbow, wrist…). Returns each bone's id, head, tail, angle.
+- rig {action: bind, ids, bones?, rigid?}: artwork follows bones. A path lying along several bones bends \
+between them (automatic weights); anything else (and rigid: true) follows its nearest bone. Without bones: \
+all of them. Art stays where it is in the layer stack.
+- rig {action: pose, t?, angles: [{id, angle}], reach: [{id, to: [x, y]}]}: angle in degrees (0 points \
+right, positive turns clockwise on screen); reach is IK: the chain up to a pinned bone bends so the bone's \
+tail gets to `to`. With t (seconds) the pose is keyed there; build an animation with a pose call per key time.
+- animate also works on bones: {id: bone, keys: [{t, rotate}]} turns it about its head.
+- rig {action: set, id, pin?: true (IK stops there: a planted foot), smooth?: 0..1 (how softly bound \
+paths bend at its joints)}; rig {action: unbind, ids}; rig {action: list}.
+- Draw limbs as one path along the bones (with enough nodes near each joint) so they bend smoothly.
+"),
         ("animation", "\
 ANIMATION
 - animate {id | ids, keys, duration?, fps?, loop?, replace? (default true: replaces the tracks the keys touch)}.
@@ -354,6 +371,31 @@ pub fn list() -> Vec<Value> {
             ),
         ),
         tool("delete_shapes", "Delete shapes.", obj(json!({"ids": ids}), &["ids"])),
+        tool(
+            "rig",
+            "Skeletons: make bones (add_bone, or a chain from points), bind artwork to them (paths bend between bones, other layers follow one), pose them by angle or by IK reach (keyed at t), pin bones, list them. See help rig.",
+            obj(
+                json!({
+                    "action": {"type": "string", "enum": ["list", "add_bone", "bind", "unbind", "pose", "set"]},
+                    "head": {"type": "array", "items": {"type": "number"}},
+                    "tail": {"type": "array", "items": {"type": "number"}},
+                    "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "add_bone: a chain through these points"},
+                    "names": {"type": "array", "items": {"type": "string"}},
+                    "name": {"type": "string"},
+                    "parent": {"type": "integer", "description": "add_bone: the bone to chain from"},
+                    "ids": ids,
+                    "bones": {"type": "array", "items": {"type": "integer"}, "description": "bind: to these bones (default all)"},
+                    "rigid": {"type": "boolean"},
+                    "t": {"type": "number", "description": "pose: key at this time (seconds)"},
+                    "angles": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "angle": {"type": "number"}}}},
+                    "reach": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "to": {"type": "array", "items": {"type": "number"}}}}},
+                    "id": {"type": "integer"},
+                    "pin": {"type": "boolean"},
+                    "smooth": {"type": "number"},
+                }),
+                &["action"],
+            ),
+        ),
         tool(
             "arrange",
             "Move shapes once (one undo step): stack them in a row or column (in the order given) with a gap, and / or align them inside another shape (within: e.g. a label in its button, align center). Returns their bounds. For layouts that stay arranged (reflow when content changes) use auto_layout.",
@@ -1493,6 +1535,7 @@ pub fn call(app: &mut App, ctx: &egui::Context, ptr: &mut Pointer, name: &str, a
         "render" => render(app, args),
         "screenshot" => Ok(Outcome::Later(Vec::new(), After::Screenshot(args.get("max_width").and_then(|v| v.as_u64()).map(|v| v.clamp(200, 4000) as u32)))),
         "animate" => Ok(text(super::anim::animate(app, args)?)),
+        "rig" => Ok(text(super::rig::rig(app, args)?)),
         "get_animation" => Ok(text(super::anim::get_animation(app, args))),
         "clear_animation" => Ok(text(super::anim::clear(app, args)?)),
         "help" => Ok(Outcome::Done(vec![Content::Text(help(str_arg(args, "topic").unwrap_or("")))])),

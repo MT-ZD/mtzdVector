@@ -12,6 +12,7 @@
 pub mod live;
 pub mod anim;
 pub mod edit;
+pub mod rig;
 pub mod tools;
 pub mod ui_tree;
 pub mod install;

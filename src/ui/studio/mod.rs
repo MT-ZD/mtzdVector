@@ -13,6 +13,7 @@ pub mod icons;
 pub mod keys;
 pub mod layout_ui;
 pub mod layers;
+pub mod rig_ui;
 pub mod stroke;
 pub mod transform;
 pub mod typography;
@@ -27,6 +28,9 @@ use crate::document::{Shape, ShapeKind};
 
 /// A layer's icon, and whether it is a component (main or instance).
 pub fn shape_icon(s: &Shape) -> (&'static str, bool) {
+    if s.bone.is_some() {
+        return (icon::BONE, false);
+    }
     match &s.component {
         Some(crate::document::Component::Main { .. }) => (icon::DIAMONDS_FOUR, true),
         Some(crate::document::Component::Instance(_)) => (icon::DIAMOND, true),
