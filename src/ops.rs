@@ -226,7 +226,7 @@ impl App {
 
     pub fn copy_style(&mut self) {
         if let Some(s) = self.selected_shapes().first() {
-            self.style_clip = Some(StyleClip { fill: s.fill.clone(), stroke: s.stroke.clone(), opacity: s.opacity, shadow: s.shadow.clone(), inner_shadow: s.inner_shadow.clone(), blur: s.blur, noise: s.noise, outlines: s.outlines.clone(), extrude: s.extrude.clone(), fill_key: s.fill_key, stroke_key: s.stroke_key });
+            self.style_clip = Some(StyleClip { fill: s.fill.clone(), stroke: s.stroke.clone(), opacity: s.opacity, shadow: s.shadow.clone(), inner_shadow: s.inner_shadow.clone(), blur: s.blur, blur_keep_edges: s.blur_keep_edges, noise: s.noise, outlines: s.outlines.clone(), extrude: s.extrude.clone(), fill_key: s.fill_key, stroke_key: s.stroke_key });
             self.notify("Style copied");
         }
     }
@@ -245,6 +245,7 @@ impl App {
                 s.shadow = st.shadow.clone();
                 s.inner_shadow = st.inner_shadow.clone();
                 s.blur = st.blur;
+                s.blur_keep_edges = st.blur_keep_edges;
                 s.noise = st.noise;
                 s.outlines = st.outlines.clone();
                 s.extrude = st.extrude.clone();

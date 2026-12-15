@@ -383,12 +383,9 @@ pub fn render_svg(svg: &str, w: u32, h: u32) -> Result<image::RgbaImage, String>
     let sx = w as f32 / tree.size().width();
     let sy = h as f32 / tree.size().height();
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
-    let mut img = image::RgbaImage::new(w, h);
-    for (o, p) in img.as_mut().chunks_exact_mut(4).zip(pixmap.pixels()) {
-        let c = p.demultiply();
-        o.copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    Ok(img)
+    let mut px = pixmap.take();
+    mtzd_pixels::unpremultiply(&mut px);
+    image::RgbaImage::from_raw(w, h, px).ok_or_else(|| "could not allocate image".into())
 }
 
 /// Pixel size a raster export of `artboard` (or the bounds `sel`) would have.

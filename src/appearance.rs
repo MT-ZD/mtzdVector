@@ -18,6 +18,7 @@ fn plain(s: &Shape) -> Shape {
     c.shadow = None;
     c.inner_shadow = None;
     c.blur = 0.0;
+    c.blur_keep_edges = false;
     c.noise = 0.0;
     c.outlines.clear();
     c.extrude = None;
@@ -58,6 +59,7 @@ pub fn expand(s: &Shape) -> Option<Shape> {
     g.shadow = s.shadow.clone();
     g.inner_shadow = s.inner_shadow.clone();
     g.blur = s.blur;
+    g.blur_keep_edges = s.blur_keep_edges;
     g.noise = s.noise;
     g.outlines = s.outlines.clone();
     g.extrude = s.extrude.clone();

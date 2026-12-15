@@ -232,6 +232,7 @@ fn effect_rows(app: &mut App, ui: &mut Ui, p: &mut Shape) {
             })
         });
         p.blur = if remove { 0.0 } else { r.max(0.01) };
+        widgets::tip_long(ui.checkbox(&mut p.blur_keep_edges, RichText::new("Keep edges sharp").size(theme::FONT_SM)), "Keep edges sharp", None, "Blurs the colours only: the layer keeps its own transparency, so its edges don't fade or show what is underneath");
         ui.add_space(4.0);
     }
     if p.noise > 0.0 {

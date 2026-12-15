@@ -24,7 +24,7 @@ fn rect(x: f64, y: f64, w: f64, h: f64, hex: &str) -> Shape {
 fn pixel(doc: &Document, fonts: &mut FontManager, x: f64, y: f64) -> [u8; 4] {
     let a = &doc.artboards[0];
     let (w, h) = (a.w as u32, a.h as u32);
-    let px = crate::render::svg_paint::render_document(doc, fonts, w, h).unwrap();
+    let px = crate::render::svg_paint::render_document(doc, fonts, w, h, false).unwrap();
     let i = ((y - a.y) as usize * w as usize + (x - a.x) as usize) * 4;
     [px[i], px[i + 1], px[i + 2], px[i + 3]]
 }
@@ -550,4 +550,102 @@ fn blend_steps_animate_from_zero() {
     let n = |d: &Document| d.shapes().iter().map(|s| s.kind.children().map_or(1, |c| c.len())).sum::<usize>();
     assert_eq!(n(&pages[0]), 2);
     assert_eq!(n(pages.last().unwrap()), 12);
+}
+
+/// A half red, half blue image filling a 80 × 80 square at (10, 10).
+fn photo_doc(format: image::ImageFormat) -> Document {
+    use crate::document::{ImageAsset, ImageFill, ImageMode};
+    let img = image::RgbImage::from_fn(64, 64, |x, _| if x < 32 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) });
+    let mut data = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut data), format).unwrap();
+    let mut d = doc_100();
+    d.images.insert(1, ImageAsset::from_encoded(data).unwrap());
+    let mut s = rect(10.0, 10.0, 80.0, 80.0, "#FFFFFF");
+    s.fill = Some(Paint::Image(ImageFill { image: 1, mode: ImageMode::Fill, scale: 1.0, opacity: 1.0 }));
+    d.add_shape(s);
+    d
+}
+
+/// Blurring an image on the CPU (canvas, PDF) blurs its pixels, also inside
+/// a group; it used to become a grey box.
+#[test]
+fn blurred_images_keep_their_picture() {
+    let mut f = fonts();
+    let d = photo_doc(image::ImageFormat::Png);
+    let mut s = Shape::clone(&d.shapes()[0]);
+    s.blur = 6.0;
+    let mut g = Shape::new(ShapeKind::Group { children: vec![Shape::clone(&d.shapes()[0])] });
+    g.blur = 6.0;
+    for s in [s, g] {
+        let r = crate::render::rasterize_shape(&s, &d.images, &mut f, 2.0, 4096.0).unwrap();
+        let px = |x: f64, y: f64| {
+            let i = (((y - r.rect.y0) * 2.0) as usize * r.w + ((x - r.rect.x0) * 2.0) as usize) * 4;
+            [r.rgba[i], r.rgba[i + 1], r.rgba[i + 2], r.rgba[i + 3]]
+        };
+        assert_eq!(px(30.0, 50.0), [255, 0, 0, 255]);
+        assert_eq!(px(70.0, 50.0), [0, 0, 255, 255]);
+        let mid = px(50.0, 50.0);
+        assert!(mid[0] > 90 && mid[2] > 90, "{mid:?}");
+    }
+}
+
+/// SVG export embeds a JPEG photo as it is instead of a huge PNG of it.
+#[test]
+fn svg_export_keeps_jpegs() {
+    let mut f = fonts();
+    assert!(crate::io::svg::export(&photo_doc(image::ImageFormat::Jpeg), &mut f).contains("data:image/jpeg;base64,"));
+    assert!(crate::io::svg::export(&photo_doc(image::ImageFormat::Png), &mut f).contains("data:image/png;base64,"));
+}
+
+/// The canvas draws only the visible part of a blended image when zoomed in;
+/// what it draws must match the whole image's render.
+#[test]
+fn zoomed_in_blended_images_match() {
+    let mut f = fonts();
+    let mut d = photo_doc(image::ImageFormat::Png);
+    // Look at 10 × 10 units around the colour edge.
+    let a = &mut d.artboards[0];
+    (a.x, a.y, a.w, a.h) = (45.0, 45.0, 10.0, 10.0);
+    let whole = crate::render::svg_paint::render_document(&d, &mut f, 200, 200, false).unwrap();
+    let live = crate::render::svg_paint::render_document(&d, &mut f, 200, 200, true).unwrap();
+    let diff: u64 = whole.iter().zip(&live).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+    assert!(diff / whole.len() as u64 <= 4, "{diff}");
+    assert!(live[0] > 250 && live[199 * 4 + 2] > 250);
+}
+
+/// "Keep edges sharp": the blur mixes colours but not transparency, the same
+/// in the CPU rasterizer (PDF) and in SVG / PNG output.
+#[test]
+fn blur_can_keep_edges() {
+    let mut f = fonts();
+    let mut d = photo_doc(image::ImageFormat::Png);
+    d.artboards[0].background = Rgba::WHITE.with_alpha(0.0);
+    let mut s = Shape::clone(&d.shapes()[0]);
+    s.blur = 12.0;
+    s.opacity = 0.5;
+    let id = s.id;
+    for keep in [false, true] {
+        s.blur_keep_edges = keep;
+        *d.get_mut(id).unwrap() = s.clone();
+        let r = crate::render::rasterize_shape(&s, &d.images, &mut f, 1.0, 4096.0).unwrap();
+        let cpu = |x: f64, y: f64| {
+            let i = ((y - r.rect.y0) as usize * r.w + (x - r.rect.x0) as usize) * 4;
+            [r.rgba[i], r.rgba[i + 1], r.rgba[i + 2], r.rgba[i + 3]]
+        };
+        let png = crate::io::export::rasterize(&d, &mut f, 1.0).unwrap();
+        let svg = |x: f64, y: f64| png.get_pixel(x as u32, y as u32).0;
+        for (name, px) in [("cpu", &cpu as &dyn Fn(f64, f64) -> [u8; 4]), ("svg", &svg)] {
+            let (edge, corner, mid) = (px(11.5, 50.0), px(11.5, 11.5), px(50.0, 50.0));
+            assert!(mid[0] > 90 && mid[2] > 90, "{name} {keep}: {mid:?}");
+            for p in [edge, corner] {
+                assert_eq!(p[3].abs_diff(128) <= 2, keep, "{name} {keep}: {p:?}");
+            }
+            assert_eq!(px(8.0, 50.0)[3] == 0, keep, "{name} {keep}");
+            if keep {
+                assert!(edge[0] > 245 && corner[0] > 245, "{name}: {edge:?} {corner:?}");
+            }
+        }
+    }
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(serde_json::from_str::<Shape>(&json).unwrap().blur_keep_edges);
 }

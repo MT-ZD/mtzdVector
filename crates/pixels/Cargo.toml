@@ -1,0 +1,9 @@
+[package]
+name = "mtzd-pixels"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Per-pixel work on large images for mtzd-vector (optimised even in dev builds)"
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

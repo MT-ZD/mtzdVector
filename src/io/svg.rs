@@ -203,7 +203,10 @@ fn wrap_effects(i: usize, item: &Item, bounds: Option<kurbo::Rect>, start: usize
         write!(attrs, r#" clip-path="url(#mask{i})""#).unwrap();
     }
     if s.blur > 0.0 {
-        writeln!(defs, r#"    <filter id="blur{i}" {}><feGaussianBlur stdDeviation="{}"/></filter>"#, region(b), num(s.blur / 2.0)).unwrap();
+        // Keeping the edges: the blurred colour made opaque, cut to the
+        // original's alpha.
+        let keep = if s.blur_keep_edges { r#"<feComponentTransfer><feFuncA type="linear" slope="0" intercept="1"/></feComponentTransfer><feComposite in2="SourceAlpha" operator="in"/>"# } else { "" };
+        writeln!(defs, r#"    <filter id="blur{i}" {} color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="{}"/>{keep}</filter>"#, region(b), num(s.blur / 2.0)).unwrap();
         write!(attrs, r#" filter="url(#blur{i})""#).unwrap();
     }
     let mut out = format!("  <g{attrs}>\n");
@@ -242,7 +245,7 @@ fn wrap_effects(i: usize, item: &Item, bounds: Option<kurbo::Rect>, start: usize
 fn close_group(i: usize, item: &Item, start: usize, body: &mut String, defs: &mut String) {
     let s: &Shape = &item.shape;
     let bounds = crate::geom::path_bounds(&item.path).map(|b| {
-        let r = render::effect_reach(s) + s.blur * 1.5 + 2.0;
+        let r = render::effect_reach(s) + render::blur_reach(s) + 2.0;
         b.inflate(r, r)
     });
     // Inner shadow over the members (not the rings), drop shadow outermost.
@@ -367,6 +370,10 @@ thread_local! {
     /// appear at. resvg samples a large image shrunk many times over
     /// without averaging, so it comes out jagged and shimmers in video.
     static RASTER_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    /// For the live canvas: images are cut to what shows on the page (and
+    /// this far around it) and sampled bilinearly (resvg's default, bicubic,
+    /// takes several times as long).
+    static LIVE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Export for rasterizing at `scale` pixels per document unit (see `RASTER_SCALE`).
@@ -377,72 +384,94 @@ pub fn for_raster<R>(scale: f64, f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Reduced images by (pixels, size, target size): data URIs.
-static REDUCED: std::sync::Mutex<Option<std::collections::HashMap<(usize, u32, u32, usize, u32, u32), std::sync::Arc<String>>>> = std::sync::Mutex::new(None);
+/// [`for_raster`] for drawing on the canvas, where speed matters more.
+/// `reach`: how far effects can carry pixels from outside the page onto it.
+pub fn for_canvas<R>(scale: f64, reach: f64, f: impl FnOnce() -> R) -> R {
+    let prev = LIVE.with(|c| c.replace(Some(reach)));
+    let r = for_raster(scale, f);
+    LIVE.with(|c| c.set(prev));
+    r
+}
 
-/// `data:` URI for `asset` drawn `drawn_w` × `drawn_h` document units:
+/// (pixels, size, encoded length, crop, target size).
+type HrefKey = (usize, [u32; 2], usize, [u32; 4], [u32; 2]);
+/// Embedded images made for rasterizing: data URIs.
+static REDUCED: std::sync::Mutex<Option<std::collections::HashMap<HrefKey, std::sync::Arc<String>>>> = std::sync::Mutex::new(None);
+/// The most text `REDUCED` holds.
+const REDUCED_MAX: usize = 192 << 20;
+
+/// `data:` URI for the part `crop` (x, y, w, h in pixels; all of it: None)
+/// of `asset`, the whole drawn `drawn_w` × `drawn_h` document units:
 /// the original, or (when rasterizing) a copy reduced to about the pixels
 /// it covers. Sizes step by sixteenths of an octave, so a zoom animation reuses a
 /// few copies, and stay at least as large as needed.
-fn image_href(asset: &crate::document::ImageAsset, drawn_w: f64, drawn_h: f64) -> String {
-    let full = || format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(asset.png_bytes()));
+fn image_href(asset: &crate::document::ImageAsset, drawn_w: f64, drawn_h: f64, crop: Option<[u32; 4]>) -> std::sync::Arc<String> {
+    let uri = |mime: &str, data: &[u8]| std::sync::Arc::new(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data)));
+    let full = || {
+        let (mime, data) = asset.web_bytes();
+        uri(mime, &data)
+    };
     let Some(scale) = RASTER_SCALE.with(|c| c.get()) else { return full() };
     let need = (drawn_w * scale).abs().max((drawn_h * scale).abs() * asset.width as f64 / asset.height.max(1) as f64).max(1.0);
     let f = asset.width as f64 / need;
-    if !f.is_finite() || f < 1.5 {
-        return full();
-    }
-    let k = 2f64.powf((f.log2() * 16.0).floor() / 16.0);
-    let (tw, th) = (((asset.width as f64 / k).round() as u32).max(1), ((asset.height as f64 / k).round() as u32).max(1));
-    let key = (asset.rgba.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize), asset.width, asset.height, asset.encoded.len(), tw, th);
+    let k = if f.is_finite() && f >= 1.5 { 2f64.powf((f.log2() * 16.0).floor() / 16.0) } else { 1.0 };
+    let [x, y, w, h] = crop.unwrap_or([0, 0, asset.width, asset.height]);
+    let (tw, th) = (((w as f64 / k).round() as u32).max(1), ((h as f64 / k).round() as u32).max(1));
+    let key = (asset.rgba.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize), [asset.width, asset.height], asset.encoded.len(), [x, y, w, h], [tw, th]);
     if key.0 != 0
         && let Some(h) = REDUCED.lock().unwrap().as_ref().and_then(|m| m.get(&key))
     {
-        return h.to_string();
+        return h.clone();
     }
-    let Some(img) = (match &asset.rgba {
-        Some(px) => image::RgbaImage::from_raw(asset.width, asset.height, px.as_ref().clone()),
-        None => image::load_from_memory(&asset.encoded).ok().map(|i| i.to_rgba8()),
-    }) else {
-        return full();
+    let href = match &asset.rgba {
+        Some(px) if k > 1.0 || crop.is_some() => {
+            let part = match crop {
+                Some(_) => std::borrow::Cow::Owned(mtzd_pixels::crop(px, asset.width, [x, y, w, h])),
+                None => std::borrow::Cow::Borrowed(&px[..]),
+            };
+            let small = if k > 1.0 { mtzd_pixels::reduce(&part, w, h, tw, th).into() } else { part };
+            match mtzd_pixels::png(&small, tw, th, true) {
+                Some(png) => uri("image/png", &png),
+                None => full(),
+            }
+        }
+        _ => full(),
     };
-    let small = reduce(&img, tw, th);
-    let mut png = Vec::new();
-    if small.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
-        return full();
-    }
-    let href = std::sync::Arc::new(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png)));
     if key.0 != 0 {
         let mut g = REDUCED.lock().unwrap();
         let m = g.get_or_insert_with(Default::default);
-        if m.len() >= 32 {
+        if m.len() >= 32 || m.values().map(|v| v.len()).sum::<usize>() + href.len() > REDUCED_MAX {
             m.clear();
         }
         m.insert(key, href.clone());
     }
-    href.to_string()
+    href
 }
 
-/// Shrink by area averaging on premultiplied colour (no dark fringes
-/// where the image turns transparent).
-pub fn reduce(img: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
-    let mut pre = img.clone();
-    for p in pre.pixels_mut() {
-        let a = p[3] as u32;
-        for c in 0..3 {
-            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
-        }
+/// The pixels (x, y, w, h) of an `iw` × `ih` image filling `r` (in the
+/// space of `t`) that can show on the canvas; None: (nearly) all of them,
+/// or not drawing for the canvas.
+fn visible_pixels(doc: &Document, t: Affine, r: kurbo::Rect, iw: f64, ih: f64) -> Option<[u32; 4]> {
+    let reach = LIVE.with(|c| c.get())?;
+    let page = doc.primary().rect().inflate(reach, reach);
+    if t.determinant().abs() < 1e-12 || r.width() <= 0.0 || r.height() <= 0.0 {
+        return None;
     }
-    let mut out = image::imageops::resize(&pre, w, h, image::imageops::FilterType::Lanczos3);
-    for p in out.pixels_mut() {
-        let a = p[3] as u32;
-        if a > 0 {
-            for c in 0..3 {
-                p[c] = ((p[c] as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
+    let v = t.inverse().transform_rect_bbox(page);
+    let (kx, ky) = (iw / r.width(), ih / r.height());
+    let px = kurbo::Rect::new((v.x0 - r.x0) * kx, (v.y0 - r.y0) * ky, (v.x1 - r.x0) * kx, (v.y1 - r.y0) * ky);
+    // Coarse steps, so nearby views share a crop, and room for sampling.
+    let step = (px.width().max(px.height()) / 8.0).max(16.0);
+    let cut = |a: f64, b: f64, n: f64| (((a / step).floor() - 1.0) * step, ((b / step).ceil() + 1.0) * step, n);
+    let range = |(a, b, n): (f64, f64, f64)| (a.clamp(0.0, n).floor(), b.clamp(0.0, n).ceil());
+    let ((x0, x1), (y0, y1)) = (range(cut(px.x0, px.x1, iw)), range(cut(px.y0, px.y1, ih)));
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w * h > 0.7 * iw * ih {
+        return None;
     }
-    out
+    // Out of sight entirely: a token pixel.
+    let (x0, y0) = (x0.min(iw - 1.0), y0.min(ih - 1.0));
+    Some([x0 as u32, y0 as u32, w.max(1.0) as u32, h.max(1.0) as u32])
 }
 
 thread_local! {
@@ -691,7 +720,7 @@ fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, Str
         }
         let start = body.len();
         let fx_bounds = crate::geom::path_bounds(&item.path).map(|b| {
-            let r = crate::render::effect_reach(s) + s.blur * 1.5 + 2.0;
+            let r = crate::render::effect_reach(s) + crate::render::blur_reach(s) + 2.0;
             b.inflate(r, r)
         });
         let rule = if s.fill_rule == FillRule::EvenOdd { r#" fill-rule="evenodd""# } else { "" };
@@ -723,13 +752,16 @@ fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, Str
                     let r = render::image_rect(img.mode, lb, iw, ih);
                     (r.width() * sx, r.height() * sy)
                 };
-                let href = image_href(asset, drawn.0, drawn.1);
+                let tiled = img.mode == ImageMode::Tile;
+                let crop = if tiled || asset.rgba.is_none() { None } else { visible_pixels(doc, s.transform, render::image_rect(img.mode, lb, iw, ih), iw, ih) };
+                let href = image_href(asset, drawn.0, drawn.1, crop);
+                let sampling = if LIVE.with(|c| c.get()).is_some() { r#" image-rendering="smooth""# } else { "" };
                 body.push_str(&format!("  <g{id}{opacity}{filter}>\n"));
                 if img.mode == ImageMode::Tile {
                     let sc = img.scale.max(0.01) as f64;
                     writeln!(
                         defs,
-                        r#"    <pattern id="pat{i}" patternUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}" patternTransform="matrix({})"><image width="{}" height="{}" preserveAspectRatio="none" opacity="{}" xlink:href="{href}"/></pattern>"#,
+                        r#"    <pattern id="pat{i}" patternUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}" patternTransform="matrix({})"><image width="{}" height="{}" preserveAspectRatio="none" opacity="{}"{sampling} xlink:href="{href}"/></pattern>"#,
                         num(lb.x0),
                         num(lb.y0),
                         num(iw * sc),
@@ -743,10 +775,15 @@ fn items_markup_inner(doc: &Document, items: &[Item], tag: bool) -> (String, Str
                     writeln!(body, r#"    <path d="{d}" fill="url(#pat{i})"{rule}/>"#).unwrap();
                 } else {
                     let r = render::image_rect(img.mode, lb, iw, ih);
+                    let r = crop.map_or(r, |c| {
+                        let [x, y, w, h] = c.map(|v| v as f64);
+                        let (kx, ky) = (r.width() / iw, r.height() / ih);
+                        kurbo::Rect::new(r.x0 + x * kx, r.y0 + y * ky, r.x0 + (x + w) * kx, r.y0 + (y + h) * ky)
+                    });
                     writeln!(defs, r#"    <clipPath id="clip{i}"><path d="{d}"{}/></clipPath>"#, rule.replace("fill-rule", "clip-rule")).unwrap();
                     writeln!(
                         body,
-                        r#"    <g clip-path="url(#clip{i})"><image transform="matrix({})" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" opacity="{}" xlink:href="{href}"/></g>"#,
+                        r#"    <g clip-path="url(#clip{i})"><image transform="matrix({})" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" opacity="{}"{sampling} xlink:href="{href}"/></g>"#,
                         coeffs(s.transform),
                         num(r.x0),
                         num(r.y0),

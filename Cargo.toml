@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/webm", "crates/ruida", "crates/thumbs-win"]
+members = ["crates/webm", "crates/pixels", "crates/ruida", "crates/thumbs-win"]
 
 [package]
 name = "mtzd-vector"
@@ -24,6 +24,7 @@ libwebp-sys = "0.9"
 lopdf = { version = "0.47.0", default-features = false }
 lyon_tessellation = "1.0.23"
 moxcms = "0.8"
+mtzd-pixels = { path = "crates/pixels" }
 mtzd-webm = { path = "crates/webm" }
 mtzd-ruida = { path = "crates/ruida", optional = true }
 pdf-writer = "0.15.0"
@@ -80,6 +81,12 @@ strip = true
 # instantiated there and optimised even in dev builds: at opt-level 0 a
 # 1080p frame took ~10 CPU-seconds instead of ~0.4.
 [profile.dev.package.mtzd-webm]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+# Likewise the loops over every pixel of an image.
+[profile.dev.package.mtzd-pixels]
 opt-level = 3
 debug-assertions = false
 overflow-checks = false

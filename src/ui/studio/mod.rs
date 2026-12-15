@@ -324,6 +324,9 @@ pub fn edit_selection(app: &mut App, ui: &mut Ui, f: impl FnOnce(&mut App, &mut 
         if p.blur != base.blur {
             s.blur = p.blur;
         }
+        if p.blur_keep_edges != base.blur_keep_edges {
+            s.blur_keep_edges = p.blur_keep_edges;
+        }
         if p.noise != base.noise {
             s.noise = p.noise;
         }

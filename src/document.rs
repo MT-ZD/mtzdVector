@@ -1719,6 +1719,10 @@ pub struct Shape {
     /// Layer blur radius in document units (0 = off).
     #[serde(default)]
     pub blur: f64,
+    /// Layer blur keeps the layer's own transparency: colours blur, edges
+    /// stay where and as sharp as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blur_keep_edges: bool,
     /// Noise overlay strength 0..1 on fill and stroke.
     #[serde(default)]
     pub noise: f32,
@@ -2162,6 +2166,7 @@ impl Shape {
             shadow: None,
             inner_shadow: None,
             blur: 0.0,
+            blur_keep_edges: false,
             noise: 0.0,
             outlines: Vec::new(),
             extrude: None,
@@ -2347,13 +2352,20 @@ impl ImageAsset {
         if self.encoded.starts_with(b"\x89PNG") {
             return self.encoded.clone();
         }
-        let mut out = Vec::new();
-        if let Some(rgba) = &self.rgba {
-            if let Some(buf) = image::RgbaImage::from_raw(self.width, self.height, rgba.as_ref().clone()) {
-                let _ = buf.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png);
-            }
+        self.rgba.as_ref().and_then(|px| mtzd_pixels::png(px, self.width, self.height, false)).unwrap_or_default()
+    }
+
+    /// MIME type and bytes to embed elsewhere (SVG, Lottie): the original
+    /// PNG or JPEG where possible (re-encoding a photo as PNG takes seconds
+    /// and many times the space), else a PNG.
+    pub fn web_bytes(&self) -> (&'static str, std::borrow::Cow<'_, [u8]>) {
+        if self.encoded.starts_with(b"\x89PNG") {
+            ("image/png", (&self.encoded[..]).into())
+        } else if mtzd_pixels::plain_jpeg(&self.encoded) {
+            ("image/jpeg", (&self.encoded[..]).into())
+        } else {
+            ("image/png", self.png_bytes().into())
         }
-        out
     }
 }
 

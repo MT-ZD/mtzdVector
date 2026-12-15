@@ -37,7 +37,7 @@ pub struct Candidate {
 }
 
 /// Layer properties that can be mentioned: (JSON key, label).
-pub const PROPS: [(&str, &str); 12] = [
+pub const PROPS: [(&str, &str); 13] = [
     ("fill", "Fill"),
     ("stroke", "Stroke"),
     ("opacity", "Opacity"),
@@ -47,6 +47,7 @@ pub const PROPS: [(&str, &str); 12] = [
     ("shadow", "Drop shadow"),
     ("inner_shadow", "Inner shadow"),
     ("blur", "Blur"),
+    ("blur_keep_edges", "Blur keeps edges"),
     ("kind", "Geometry"),
     ("transform", "Transform"),
     ("anim", "Animation"),

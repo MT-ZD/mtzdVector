@@ -628,8 +628,9 @@ fn image_layer(pages: &[Document], frames: &[Vec<Item>], i: usize, same: bool, i
     let (iw, ih) = (asset.width.max(1) as f64, asset.height.max(1) as f64);
     let id = format!("image_{}", img.image);
     if !assets.iter().any(|a| a["id"] == id.as_str()) {
-        let data = base64::engine::general_purpose::STANDARD.encode(asset.png_bytes());
-        assets.push(json!({"id": id, "w": iw as i64, "h": ih as i64, "u": "", "p": format!("data:image/png;base64,{data}"), "e": 1}));
+        let (mime, data) = asset.web_bytes();
+        let data = base64::engine::general_purpose::STANDARD.encode(data);
+        assets.push(json!({"id": id, "w": iw as i64, "h": ih as i64, "u": "", "p": format!("data:{mime};base64,{data}"), "e": 1}));
     }
     let at = |f: usize| if same { &frames[f][i] } else { &frames[0][i] };
     // Image pixels to the document, per frame.

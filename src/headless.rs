@@ -101,11 +101,15 @@ impl Session {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32) / self.scale)),
             time: Some(self.t),
             focused: true,
+            // As the window has it (egui's own default is 2048).
+            max_texture_side: Some(self.device.limits().max_texture_dimension_2d as usize),
             events,
             ..Default::default()
         };
+        let start = std::time::Instant::now();
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.frame_ui(ui));
+        let ui_ms = start.elapsed().as_secs_f64() * 1e3;
         for (id, deltas) in &out.textures_delta.set {
             for delta in deltas {
                 self.renderer.update_texture(&self.device, &self.queue, *id, delta);
@@ -115,6 +119,11 @@ impl Session {
             self.renderer.free_texture(id);
         }
         out.textures_delta.clear();
+        // MTZD_TIMING: report frames that would stutter (30 ms and up).
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        if ms >= 30.0 && std::env::var_os("MTZD_TIMING").is_some() {
+            eprintln!("slow frame {:.0}: {ms:.0} ms ({ui_ms:.0} ui, {:.0} upload)", self.t * 30.0, ms - ui_ms);
+        }
         self.last = Some(out);
     }
 

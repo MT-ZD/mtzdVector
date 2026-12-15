@@ -2,6 +2,7 @@
 //! cached per shape revision and zoom bucket, then submitted to the GPU via
 //! egui's wgpu renderer every frame (only a cheap affine pass on the CPU).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -125,8 +126,8 @@ pub struct MeshData {
     pub indices: Vec<u32>,
     pub texture: Option<TexKey>,
     pub color: Color32,
-    /// Gradient fills: per-pixel colour for the CPU rasterizer.
-    pub grad: Option<Arc<GradSampler>>,
+    /// Gradient and image fills: what the CPU rasterizer paints.
+    pub shade: Option<Shade>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -209,11 +210,66 @@ pub fn bake_gradient(g: &document::Gradient, n: usize) -> image::RgbaImage {
 /// Ramp texture size (linear: RAMP × 1, radial: RAMP × RAMP covering t ∈ [-1, 1]²).
 const RAMP: usize = 256;
 
-/// Fill of a rasterized layer: flat premultiplied colour or a gradient.
+/// Fill of a rasterized layer.
 #[derive(Clone)]
-enum Shade {
+pub enum Shade {
+    /// Premultiplied colour.
     Flat([f32; 4]),
     Grad(Arc<GradSampler>),
+    Image(Arc<ImageFill>),
+}
+
+/// An image fill for the CPU rasterizer.
+#[derive(Clone)]
+pub struct ImageFill {
+    rgba: Arc<Vec<u8>>,
+    w: u32,
+    h: u32,
+    /// Document point to image position (0..1 across the image).
+    to_uv: Affine,
+    tiled: bool,
+    opacity: f32,
+}
+
+/// A premultiplied image copy and its size.
+type ImageCopy = (Arc<Vec<u8>>, u32, u32);
+
+impl ImageFill {
+    fn new(shape: &Shape, img: &document::ImageFill, asset: &document::ImageAsset, lb: Rect, opacity: f32) -> Option<Self> {
+        let (w, h) = (asset.width.max(1), asset.height.max(1));
+        let rgba = asset.rgba.clone().filter(|p| p.len() == w as usize * h as usize * 4)?;
+        let uv = |x: f64, y: f64| image_uv(img.mode, img.scale as f64, lb, w as f64, h as f64, Point::new(x, y));
+        let (o, x, y) = (uv(0.0, 0.0), uv(1.0, 0.0), uv(0.0, 1.0));
+        let to_uv = Affine::new([x.x - o.x, x.y - o.y, y.x - o.x, y.y - o.y, o.x, o.y]) * shape.transform.inverse();
+        Some(ImageFill { rgba, w, h, to_uv, tiled: img.mode == ImageMode::Tile, opacity: opacity * img.opacity })
+    }
+
+    /// The image about as large as it is drawn at `scale` px per document
+    /// unit (or up to twice that), kept for the next frames.
+    fn copy(&self, scale: f64) -> ImageCopy {
+        thread_local! {
+            /// Copies by image and halvings, oldest first.
+            static COPIES: RefCell<Vec<(std::sync::Weak<Vec<u8>>, i32, ImageCopy)>> = const { RefCell::new(Vec::new()) };
+        }
+        const MAX_BYTES: usize = 128 << 20;
+        let [a, b, c, d, ..] = self.to_uv.as_coeffs();
+        let drawn = |g: f64, n: u32| scale / g.max(1e-12) / n as f64;
+        let k = drawn(a.hypot(c), self.w).max(drawn(b.hypot(d), self.h));
+        let halvings = (-k.log2()).floor().clamp(0.0, 16.0) as i32;
+        COPIES.with_borrow_mut(|list| {
+            list.retain(|(src, ..)| src.strong_count() > 0);
+            if let Some((.., copy)) = list.iter().find(|(src, n, _)| *n == halvings && std::ptr::eq(src.as_ptr(), Arc::as_ptr(&self.rgba))) {
+                return copy.clone();
+            }
+            let (w, h) = ((self.w >> halvings).max(1), (self.h >> halvings).max(1));
+            let copy = (Arc::new(mtzd_pixels::reduce_premultiplying(&self.rgba, self.w, self.h, w, h)), w, h);
+            list.push((Arc::downgrade(&self.rgba), halvings, copy.clone()));
+            while list.len() > 1 && list.iter().map(|(.., c)| c.0.len()).sum::<usize>() > MAX_BYTES {
+                list.remove(0);
+            }
+            copy
+        })
+    }
 }
 
 pub struct CachedShape {
@@ -704,7 +760,7 @@ pub struct GeoCache {
     map: HashMap<u64, CachedShape>,
     textures: HashMap<TexKey, TextureHandle>,
     shadows: HashMap<u64, ShadowTex>,
-    blurs: HashMap<u64, ShadowTex>,
+    blurs: HashMap<u64, BlurTex>,
     inner: HashMap<u64, InnerTex>,
     noise: Option<TextureHandle>,
     /// Document state `prune` last ran for.
@@ -713,7 +769,10 @@ pub struct GeoCache {
     /// document revision: hit-testing scans this flat list first.
     hit_boxes: Option<((u64, u64, usize), std::sync::Arc<Vec<Rect>>)>,
     /// Textures of shapes drawn through SVG (blend modes, masks).
-    svg_tex: HashMap<u64, svg_paint::SvgTex>,
+    /// By shape, and whether it's for a thumbnail.
+    svg_tex: HashMap<(u64, bool), svg_paint::SvgTex>,
+    /// A thumbnail is being painted.
+    thumbnail: bool,
 }
 
 #[path = "render_svg.rs"]
@@ -721,35 +780,42 @@ pub mod svg_paint;
 
 const NOISE_TILE: usize = 128;
 
+/// A document's images by id.
+pub type Images = std::collections::BTreeMap<u64, document::ImageAsset>;
+
 /// Triangles with their fill.
 type Layer<'a> = (&'a [[f32; 2]], &'a [u32], Shade);
 
 fn mesh_shade(m: &MeshData) -> Shade {
-    if let Some(g) = &m.grad {
-        return Shade::Grad(g.clone());
+    if let Some(s) = &m.shade {
+        return s.clone();
     }
-    // Image fills are approximated by a neutral grey in rasterized effects.
+    // Images without pixels: a neutral grey.
     let col = if m.texture.is_some() { Color32::from_gray(160).gamma_multiply(m.color.a() as f32 / 255.0) } else { m.color };
     Shade::Flat([col.r(), col.g(), col.b(), col.a()].map(|v| v as f32 / 255.0))
 }
 
 /// Paint layers bottom-up into premultiplied RGBA planes.
 fn composite(layers: &[Layer], rect: Rect, scale: f64, w: usize, h: usize) -> [Vec<f32>; 4] {
-    let mut planes = [vec![0.0f32; w * h], vec![0.0f32; w * h], vec![0.0f32; w * h], vec![0.0f32; w * h]];
+    use mtzd_pixels::raster::{self, Fill};
+    let mut planes = raster::planes(w, h);
     let mut mask = vec![0.0f32; w * h];
-    for (verts, indices, shade) in layers {
-        mask.iter_mut().for_each(|v| *v = 0.0);
+    for (n, (verts, indices, shade)) in layers.iter().enumerate() {
+        if n > 0 {
+            mask.fill(0.0);
+        }
         raster_triangles(&mut mask, w, h, rect, scale, verts, indices);
-        for (i, k) in mask.iter().enumerate() {
-            if *k > 0.0 {
-                let rgba = match shade {
-                    Shade::Flat(c) => *c,
-                    Shade::Grad(g) => g.premul_at(Point::new(rect.x0 + ((i % w) as f64 + 0.5) / scale, rect.y0 + ((i / w) as f64 + 0.5) / scale)),
-                };
-                let inv = 1.0 - rgba[3];
-                for ch in 0..4 {
-                    planes[ch][i] = rgba[ch] + planes[ch][i] * inv;
-                }
+        match shade {
+            Shade::Flat(c) => raster::paint(&mut planes, &mask, w, h, &Fill::Flat(*c)),
+            Shade::Grad(g) => {
+                let at = |x: usize, y: usize| g.premul_at(Point::new(rect.x0 + (x as f64 + 0.5) / scale, rect.y0 + (y as f64 + 0.5) / scale));
+                raster::paint(&mut planes, &mask, w, h, &Fill::With(&at));
+            }
+            Shade::Image(f) => {
+                let (px, iw, ih) = f.copy(scale);
+                let to_uv = (f.to_uv * Affine::translate((rect.x0, rect.y0)) * Affine::scale(1.0 / scale)).as_coeffs();
+                let img = raster::Image { px: &px, w: iw as usize, h: ih as usize, to_uv, tiled: f.tiled, opacity: f.opacity };
+                raster::paint(&mut planes, &mask, w, h, &Fill::Image(img));
             }
         }
     }
@@ -809,10 +875,11 @@ fn scale_shade(sh: Shade, k: f32) -> Shade {
     match sh {
         Shade::Flat(c) => Shade::Flat(c.map(|v| v * k)),
         Shade::Grad(g) => Shade::Grad(Arc::new(GradSampler { grad: g.grad.clone(), to_unit: g.to_unit, opacity: g.opacity * k, mesh: g.mesh.clone() })),
+        Shade::Image(f) => Shade::Image(Arc::new(ImageFill { opacity: f.opacity * k, ..(*f).clone() })),
     }
 }
 
-fn shape_layers(shape: &Shape, fonts: &mut FontManager, tol: f64) -> (Vec<(Vec<[f32; 2]>, Vec<u32>, Shade)>, Option<Rect>, usize) {
+fn shape_layers(shape: &Shape, images: &Images, fonts: &mut FontManager, tol: f64) -> (Vec<(Vec<[f32; 2]>, Vec<u32>, Shade)>, Option<Rect>, usize) {
     if let ShapeKind::Group { children } = &shape.kind {
         // The group's rings, then its children (with the group's opacity).
         let (path, _) = compute_outline(shape, fonts);
@@ -833,7 +900,7 @@ fn shape_layers(shape: &Shape, fonts: &mut FontManager, tol: f64) -> (Vec<(Vec<[
         let mut kids = Vec::new();
         let mut kb = None;
         for c in children.iter().filter(|c| c.visible) {
-            let (layers, b, _) = shape_layers(c, fonts, tol);
+            let (layers, b, _) = shape_layers(c, images, fonts, tol);
             kids.extend(layers.into_iter().map(|(v, i, sh)| (v, i, scale_shade(sh, shape.opacity))));
             if let Some(b) = b {
                 kb = geom::union_rect(kb, b);
@@ -865,7 +932,13 @@ fn shape_layers(shape: &Shape, fonts: &mut FontManager, tol: f64) -> (Vec<(Vec<[
         let (v, i) = tessellate_fill_raw(&fx.fill_path, tol, fx.fill_rule);
         let col = match paint {
             Paint::Solid(c) => Shade::Flat(pm(*c, shape.opacity)),
-            Paint::Image(img) => Shade::Flat(pm(document::Rgba::rgb(0.63, 0.63, 0.63), img.opacity * shape.opacity)),
+            Paint::Image(img) => {
+                let fill = images.get(&img.image).and_then(|a| ImageFill::new(shape, img, a, shape_local_bounds(shape, &path), shape.opacity));
+                match fill {
+                    Some(f) => Shade::Image(Arc::new(f)),
+                    None => Shade::Flat(pm(document::Rgba::rgb(0.63, 0.63, 0.63), img.opacity * shape.opacity)),
+                }
+            }
             Paint::Gradient(g) => {
                 let lb = shape_local_bounds(shape, &path);
                 Shade::Grad(Arc::new(GradSampler::new(shape, lb, g, shape.opacity)))
@@ -916,20 +989,8 @@ fn shape_layers(shape: &Shape, fonts: &mut FontManager, tol: f64) -> (Vec<(Vec<[
 /// and opacity: multiply by the shadow colour). The raster must extend
 /// `sh.reach()` beyond the shape.
 fn inner_shadow_mask(cover: &[f32], w: usize, h: usize, scale: f64, sh: &document::Shadow) -> Vec<f32> {
-    // Blurred "outside", shifted by the offset, kept inside the shape.
-    let mut out: Vec<f32> = cover.iter().map(|a| 1.0 - a.clamp(0.0, 1.0)).collect();
-    gaussian_blur(&mut out, w, h, sh.sigma() * scale);
-    let (dx, dy) = ((sh.dx * scale).round() as isize, (sh.dy * scale).round() as isize);
-    let mut k = vec![0.0f32; w * h];
-    for y in 0..h as isize {
-        for x in 0..w as isize {
-            let i = y as usize * w + x as usize;
-            let (sx, sy) = (x - dx, y - dy);
-            let o = if sx < 0 || sy < 0 || sx >= w as isize || sy >= h as isize { 1.0 } else { out[sy as usize * w + sx as usize] };
-            k[i] = o.clamp(0.0, 1.0) * sh.color.a;
-        }
-    }
-    k
+    let off = [(sh.dx * scale).round() as isize, (sh.dy * scale).round() as isize];
+    mtzd_pixels::raster::inner_shadow(cover, w, h, sh.sigma() * scale, off, sh.color.a)
 }
 
 /// Inner shadow composited over premultiplied planes, keeping their alpha.
@@ -947,6 +1008,11 @@ fn apply_inner_shadow(planes: &mut [Vec<f32>; 4], w: usize, h: usize, scale: f64
     }
 }
 
+/// How far the layer blur spreads beyond the shape.
+pub fn blur_reach(shape: &Shape) -> f64 {
+    if shape.blur_keep_edges { 0.0 } else { shape.blur.max(0.0) * 1.5 }
+}
+
 /// How far the inner shadow needs to look outside the shape.
 pub fn inner_reach(shape: &Shape) -> f64 {
     shape.inner_shadow.as_ref().map(|s| s.reach() + 1.0).unwrap_or(0.0)
@@ -955,8 +1021,8 @@ pub fn inner_reach(shape: &Shape) -> f64 {
 /// Rasterize a shape with its noise and blur (and drop shadow underneath),
 /// at `scale` pixels per document unit. Used where the effect has no vector
 /// equivalent (PDF).
-pub fn rasterize_shape(shape: &Shape, fonts: &mut FontManager, scale: f64, max_px: f64) -> Option<Raster> {
-    let (layers, bounds, rings) = shape_layers(shape, fonts, (0.25 / scale).clamp(1e-3, 1.0));
+pub fn rasterize_shape(shape: &Shape, images: &Images, fonts: &mut FontManager, scale: f64, max_px: f64) -> Option<Raster> {
+    let (layers, bounds, rings) = shape_layers(shape, images, fonts, (0.25 / scale).clamp(1e-3, 1.0));
     let b = bounds?;
     let sigma = shape.blur.max(0.0) / 2.0;
     let pad = effect_reach(shape) + sigma * 3.0 + shadow_reach(shape) + inner_reach(shape) + 2.0;
@@ -986,21 +1052,16 @@ pub fn rasterize_shape(shape: &Shape, fonts: &mut FontManager, scale: f64, max_p
             }
         }
     }
-    for i in 0..w * h {
-        let inv = 1.0 - top[3][i];
-        for ch in 0..4 {
-            planes[ch][i] = top[ch][i] + planes[ch][i] * inv;
-        }
-    }
-    if sigma > 0.0 {
-        for pl in planes.iter_mut() {
-            gaussian_blur(pl, w, h, sigma * scale);
-        }
+    mtzd_pixels::raster::over(&mut planes, &top);
+    if sigma > 0.0 && shape.blur_keep_edges {
+        mtzd_pixels::raster::blur_colour(&mut planes, w, h, sigma * scale, false);
+    } else if sigma > 0.0 {
+        mtzd_pixels::raster::blur_planes(&mut planes, w, h, sigma * scale);
     }
     if let Some(sh) = &shape.shadow {
         // Shadow: blurred alpha of the result, offset, under the shape.
         let mut mask = planes[3].clone();
-        gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
+        mtzd_pixels::raster::gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
         let (dx, dy) = ((sh.dx * scale).round() as isize, (sh.dy * scale).round() as isize);
         let c = sh.color;
         let ca = c.a * shape.opacity;
@@ -1026,7 +1087,7 @@ pub fn rasterize_shape(shape: &Shape, fonts: &mut FontManager, scale: f64, max_p
 /// Just the drop shadow of a shape as a raster (the shape stays vector).
 pub fn rasterize_shadow(shape: &Shape, fonts: &mut FontManager, scale: f64, max_px: f64) -> Option<Raster> {
     let sh = shape.shadow.as_ref()?;
-    let (layers, bounds, _) = shape_layers(shape, fonts, (0.25 / scale).clamp(1e-3, 1.0));
+    let (layers, bounds, _) = shape_layers(shape, &Images::new(), fonts, (0.25 / scale).clamp(1e-3, 1.0));
     let b = bounds?;
     let pad = effect_reach(shape) + sh.sigma() * 3.0 + 2.0;
     let rect = b.inflate(pad, pad);
@@ -1035,7 +1096,7 @@ pub fn rasterize_shadow(shape: &Shape, fonts: &mut FontManager, scale: f64, max_
     for (v, i, _) in &layers {
         raster_triangles(&mut mask, w, h, rect, scale, v, i);
     }
-    gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
+    mtzd_pixels::raster::gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
     let c = sh.color;
     let ca = c.a * shape.opacity;
     let planes = [mask.iter().map(|m| m * ca * c.r).collect(), mask.iter().map(|m| m * ca * c.g).collect(), mask.iter().map(|m| m * ca * c.b).collect(), mask.iter().map(|m| m * ca).collect()];
@@ -1066,6 +1127,39 @@ struct InnerTex {
     indices: Vec<u32>,
 }
 
+/// A blurred shape. Keeping its edges: also the geometry that cuts it out,
+/// so they are as crisp as without the blur.
+struct BlurTex {
+    rev: u64,
+    bucket: i32,
+    rect: Rect,
+    tex: TextureHandle,
+    area: Option<(Vec<[f32; 2]>, Vec<u32>)>,
+}
+
+impl BlurTex {
+    fn mesh(&self, view: &View) -> Mesh {
+        let mut mesh = Mesh::with_texture(self.tex.id());
+        let r = self.rect;
+        match &self.area {
+            None => mesh.add_rect_with_uv(view.rect_to_screen(r), egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
+            Some((verts, indices)) => {
+                let (z, o) = (view.zoom, view.origin);
+                mesh.vertices = verts
+                    .iter()
+                    .map(|v| Vertex {
+                        pos: Pos2::new(v[0] * z + o.x, v[1] * z + o.y),
+                        uv: Pos2::new(((v[0] as f64 - r.x0) / r.width()) as f32, ((v[1] as f64 - r.y0) / r.height()) as f32),
+                        color: Color32::WHITE,
+                    })
+                    .collect();
+                mesh.indices = indices.clone();
+            }
+        }
+        mesh
+    }
+}
+
 /// Blurred alpha mask of a shape, rasterized at a zoom bucket.
 struct ShadowTex {
     rev: u64,
@@ -1094,80 +1188,7 @@ const SHADOW_MAX_PX: f64 = 1024.0;
 
 /// Rasterize triangles (document space) into an alpha mask.
 fn raster_triangles(mask: &mut [f32], w: usize, h: usize, rect: Rect, scale: f64, verts: &[[f32; 2]], indices: &[u32]) {
-    let to_px = |v: [f32; 2]| ((v[0] as f64 - rect.x0) * scale, (v[1] as f64 - rect.y0) * scale);
-    for tri in indices.chunks_exact(3) {
-        let a = to_px(verts[tri[0] as usize]);
-        let b = to_px(verts[tri[1] as usize]);
-        let c = to_px(verts[tri[2] as usize]);
-        let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-        if area.abs() < 1e-12 {
-            continue;
-        }
-        let x0 = a.0.min(b.0).min(c.0).floor().max(0.0) as usize;
-        let x1 = (a.0.max(b.0).max(c.0).ceil() as usize).min(w);
-        let y0 = a.1.min(b.1).min(c.1).floor().max(0.0) as usize;
-        let y1 = (a.1.max(b.1).max(c.1).ceil() as usize).min(h);
-        let edge = |p: (f64, f64), q: (f64, f64), x: f64, y: f64| (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0);
-        for y in y0..y1 {
-            let py = y as f64 + 0.5;
-            for x in x0..x1 {
-                let px = x as f64 + 0.5;
-                let e0 = edge(a, b, px, py);
-                let e1 = edge(b, c, px, py);
-                let e2 = edge(c, a, px, py);
-                let inside = if area > 0.0 { e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 } else { e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0 };
-                if inside {
-                    mask[y * w + x] = 1.0;
-                }
-            }
-        }
-    }
-}
-
-/// Approximate a Gaussian blur with three box blurs (in place).
-pub fn gaussian_blur(mask: &mut [f32], w: usize, h: usize, sigma: f64) {
-    if sigma < 0.3 {
-        return;
-    }
-    // Box sizes per "Fast Almost-Gaussian Filtering" (Kovesi).
-    let n = 3.0;
-    let wi = ((12.0 * sigma * sigma / n) + 1.0).sqrt().floor();
-    let wl = if (wi as i64) % 2 == 0 { wi - 1.0 } else { wi };
-    let wu = wl + 2.0;
-    let m = ((12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0)).round();
-    let mut tmp = vec![0.0f32; mask.len()];
-    for i in 0..3 {
-        let size = if (i as f64) < m { wl } else { wu };
-        let r = ((size - 1.0) / 2.0).max(0.0) as usize;
-        if r == 0 {
-            continue;
-        }
-        box_pass(mask, &mut tmp, w, h, r, true);
-        box_pass(&tmp, mask, w, h, r, false);
-    }
-}
-
-fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, horizontal: bool) {
-    let (len, lines) = if horizontal { (w, h) } else { (h, w) };
-    let idx = |line: usize, i: usize| if horizontal { line * w + i } else { i * w + line };
-    let norm = 1.0 / (2 * r + 1) as f32;
-    for line in 0..lines {
-        let mut acc = 0.0f32;
-        // Zero padding outside the mask.
-        for i in 0..=r.min(len.saturating_sub(1)) {
-            acc += src[idx(line, i)];
-        }
-        for i in 0..len {
-            dst[idx(line, i)] = acc * norm;
-            let add = i + r + 1;
-            if add < len {
-                acc += src[idx(line, add)];
-            }
-            if i >= r {
-                acc -= src[idx(line, i - r)];
-            }
-        }
-    }
+    mtzd_pixels::raster::triangles(mask, w, h, [rect.x0, rect.y0], scale, verts, indices);
 }
 
 /// Upload a texture, scaled down to fit the GPU's largest texture side
@@ -1186,10 +1207,8 @@ pub fn fit_texture(img: egui::ColorImage, max: usize) -> egui::ColorImage {
     let k = max as f64 / w.max(h) as f64;
     let (nw, nh) = (((w as f64 * k).round() as u32).clamp(1, max as u32), ((h as f64 * k).round() as u32).clamp(1, max as u32));
     // Premultiplied pixels average correctly.
-    let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-    let Some(src) = image::RgbaImage::from_raw(w as u32, h as u32, raw) else { return img };
-    let out = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
-    egui::ColorImage::from_rgba_premultiplied([nw as usize, nh as usize], out.as_raw())
+    let out = mtzd_pixels::reduce_premultiplied(img.as_raw(), w as u32, h as u32, nw, nh);
+    egui::ColorImage::from_rgba_premultiplied([nw as usize, nh as usize], &out)
 }
 
 pub fn zoom_bucket(zoom: f32) -> i32 {
@@ -1460,7 +1479,7 @@ impl GeoCache {
             .iter()
             .map(|(p, col)| {
                 let (verts, indices) = tessellate_fill_raw(p, tol, FillRule::NonZero);
-                MeshData { verts, uvs: Vec::new(), indices, texture: None, color: col.to_color32(shape.opacity), grad: None }
+                MeshData { verts, uvs: Vec::new(), indices, texture: None, color: col.to_color32(shape.opacity), shade: None }
             })
             .collect();
         c.ring_meshes = c
@@ -1479,12 +1498,12 @@ impl GeoCache {
                             indices,
                             texture: Some(TexKey::Gradient(g.ramp_key(), g.kind)),
                             color: Color32::from_white_alpha((shape.opacity * 255.0).round() as u8),
-                            grad: Some(Arc::new(gs)),
+                            shade: Some(Shade::Grad(Arc::new(gs))),
                         }
                     }
                     other => {
                         let col = other.solid().unwrap_or(document::Rgba::BLACK);
-                        MeshData { verts, uvs: Vec::new(), indices, texture: None, color: col.to_color32(shape.opacity), grad: None }
+                        MeshData { verts, uvs: Vec::new(), indices, texture: None, color: col.to_color32(shape.opacity), shade: None }
                     }
                 }
             })
@@ -1563,7 +1582,7 @@ impl GeoCache {
     }
 
     /// Build (or reuse) the blurred shadow texture of a shape.
-    fn shadow_texture(&mut self, ctx: &egui::Context, shape: &Shape, bucket: i32, fonts: &mut FontManager) -> Option<(TextureId, Rect)> {
+    fn shadow_texture(&mut self, ctx: &egui::Context, shape: &Shape, doc: &Document, bucket: i32, fonts: &mut FontManager) -> Option<(TextureId, Rect)> {
         let sh = shape.shadow.as_ref()?;
         if let Some(t) = self.shadows.get(&shape.id) {
             if t.rev == shape.rev && t.bucket == bucket {
@@ -1579,7 +1598,7 @@ impl GeoCache {
         let (w, h) = (((rect.width() * scale).ceil() as usize).max(1), ((rect.height() * scale).ceil() as usize).max(1));
         let mut mask = vec![0.0f32; w * h];
         if matches!(shape.kind, ShapeKind::Group { .. }) {
-            let (layers, _, _) = shape_layers(shape, fonts, (0.2 / zoom).clamp(1e-4, 5.0));
+            let (layers, _, _) = shape_layers(shape, &doc.images, fonts, (0.2 / zoom).clamp(1e-4, 5.0));
             for (v, i, _) in &layers {
                 raster_triangles(&mut mask, w, h, rect, scale, v, i);
             }
@@ -1588,16 +1607,15 @@ impl GeoCache {
                 raster_triangles(&mut mask, w, h, rect, scale, &m.verts, &m.indices);
             }
         }
-        gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
-        let pixels: Vec<Color32> = mask.iter().map(|a| Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0) as u8)).collect();
-        let img = egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels };
+        mtzd_pixels::raster::gaussian_blur(&mut mask, w, h, sh.sigma() * scale);
+        let img = egui::ColorImage::from_rgba_premultiplied([w, h], &mtzd_pixels::raster::mask_to_rgba8(&mask));
         let tex = load_texture(ctx, format!("shadow-{}", shape.id), img, egui::TextureOptions::LINEAR);
         let id = tex.id();
         self.shadows.insert(shape.id, ShadowTex { rev: shape.rev, bucket, rect, tex: Some(tex) });
         Some((id, rect))
     }
 
-    fn paint_shadow(&mut self, painter: &egui::Painter, shape: &Shape, view: &View, bucket: i32, alpha: f32, fonts: &mut FontManager) {
+    fn paint_shadow(&mut self, painter: &egui::Painter, shape: &Shape, doc: &Document, view: &View, bucket: i32, alpha: f32, fonts: &mut FontManager) {
         let Some(sh) = shape.shadow.clone() else { return };
         let color = sh.color.to_color32(shape.opacity).gamma_multiply(alpha);
         let off = kurbo::Vec2::new(sh.dx, sh.dy);
@@ -1619,7 +1637,7 @@ impl GeoCache {
             return;
         }
         let ctx = painter.ctx().clone();
-        if let Some((tex, rect)) = self.shadow_texture(&ctx, shape, bucket, fonts) {
+        if let Some((tex, rect)) = self.shadow_texture(&ctx, shape, doc, bucket, fonts) {
             let r = view.rect_to_screen(rect + off);
             let mut mesh = Mesh::with_texture(tex);
             mesh.add_rect_with_uv(r, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
@@ -1671,8 +1689,7 @@ impl GeoCache {
             raster_triangles(&mut cover, w, h, rect, scale, &verts, &indices);
             cover.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
             let k = inner_shadow_mask(&cover, w, h, scale, sh);
-            let pixels: Vec<Color32> = k.iter().map(|a| Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0).round() as u8)).collect();
-            let img = egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels };
+            let img = egui::ColorImage::from_rgba_premultiplied([w, h], &mtzd_pixels::raster::mask_to_rgba8(&k));
             let tex = load_texture(ctx, format!("inner-{}", shape.id), img, egui::TextureOptions::LINEAR);
             self.inner.insert(shape.id, InnerTex { rev: shape.rev, bucket, rect, tex, verts, indices });
         }
@@ -1713,7 +1730,7 @@ impl GeoCache {
         self.shadows.retain(|k, _| doc.get(*k).map(|s| s.shadow.is_some()).unwrap_or(false));
         self.blurs.retain(|k, _| doc.get(*k).map(|s| s.blur > 0.0).unwrap_or(false));
         self.inner.retain(|k, _| doc.get(*k).map(|s| s.inner_shadow.is_some()).unwrap_or(false));
-        self.svg_tex.retain(|k, _| doc.get(*k).is_some_and(svg_paint::needs_svg));
+        self.svg_tex.retain(|k, _| doc.get(k.0).is_some_and(svg_paint::needs_svg));
         let ramps: std::collections::HashSet<u64> = ids
             .iter()
             .filter_map(|id| doc.get(*id))
@@ -1792,7 +1809,9 @@ impl GeoCache {
         let mut s = shape.clone();
         s.visible = true;
         s.shadow = None;
+        self.thumbnail = true;
         self.paint_shape(&p, &s, doc, fonts, &view, None, zoom_bucket(canvas_zoom), 1.0);
+        self.thumbnail = false;
     }
 
     /// Paint one shape (groups recurse). `alpha` is the inherited group opacity.
@@ -1833,7 +1852,7 @@ impl GeoCache {
         {
             let bounds = self.update(shape, fonts).bounds;
             if let Some(b) = bounds {
-                let pad = effect_reach(shape) + shadow_reach(shape) + shape.blur * 1.5;
+                let pad = effect_reach(shape) + shadow_reach(shape) + blur_reach(shape);
                 let sb = view.rect_to_screen(b.inflate(pad, pad));
                 if !sb.intersects(clip) {
                     return;
@@ -1846,12 +1865,10 @@ impl GeoCache {
             };
             let tex_id = tex.and_then(|key| self.texture(&ctx, doc, key, shape));
             if shape.shadow.is_some() {
-                self.paint_shadow(painter, shape, view, bucket, alpha, fonts);
+                self.paint_shadow(painter, shape, doc, view, bucket, alpha, fonts);
             }
             if shape.blur > 0.0 && shape.blur * view.zoom as f64 > 0.3 {
-                if let Some((tex, rect)) = self.blur_texture(&ctx, shape, bucket, tex_id, fonts) {
-                    let mut mesh = Mesh::with_texture(tex);
-                    mesh.add_rect_with_uv(view.rect_to_screen(rect), egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                if let Some(mesh) = self.blur_mesh(&ctx, shape, view, bucket, doc, fonts) {
                     add(mesh);
                 }
                 return;
@@ -1926,19 +1943,17 @@ impl GeoCache {
         };
         let ctx = painter.ctx().clone();
         if let Some(b) = self.update(shape, fonts).bounds {
-            let pad = effect_reach(shape) + shadow_reach(shape) + shape.blur * 1.5;
+            let pad = effect_reach(shape) + shadow_reach(shape) + blur_reach(shape);
             if !view.rect_to_screen(b.inflate(pad, pad)).intersects(painter.clip_rect()) {
                 return;
             }
         }
         self.ensure_meshes(shape, doc, bucket);
         if shape.shadow.is_some() {
-            self.paint_shadow(painter, shape, view, bucket, alpha, fonts);
+            self.paint_shadow(painter, shape, doc, view, bucket, alpha, fonts);
         }
         if shape.blur > 0.0 && shape.blur * view.zoom as f64 > 0.3 {
-            if let Some((tex, rect)) = self.blur_texture(&ctx, shape, bucket, None, fonts) {
-                let mut mesh = Mesh::with_texture(tex);
-                mesh.add_rect_with_uv(view.rect_to_screen(rect), egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            if let Some(mesh) = self.blur_mesh(&ctx, shape, view, bucket, doc, fonts) {
                 add(mesh);
             }
             return;
@@ -2016,10 +2031,10 @@ impl GeoCache {
     }
 
     /// Colored raster of the shape (rings, fill, stroke), Gaussian blurred.
-    fn blur_texture(&mut self, ctx: &egui::Context, shape: &Shape, bucket: i32, _img: Option<TextureId>, fonts: &mut FontManager) -> Option<(TextureId, Rect)> {
+    fn blur_mesh(&mut self, ctx: &egui::Context, shape: &Shape, view: &View, bucket: i32, doc: &Document, fonts: &mut FontManager) -> Option<Mesh> {
         if let Some(t) = self.blurs.get(&shape.id) {
             if t.rev == shape.rev && t.bucket == bucket {
-                return t.tex.as_ref().map(|x| (x.id(), t.rect));
+                return Some(t.mesh(view));
             }
         }
         let c = self.map.get(&shape.id)?;
@@ -2033,7 +2048,7 @@ impl GeoCache {
         let owned;
         let (layers, rings): (Vec<Layer>, usize) = if matches!(shape.kind, ShapeKind::Group { .. }) {
             let n;
-            (owned, _, n) = shape_layers(shape, fonts, (0.2 / zoom).clamp(1e-4, 5.0));
+            (owned, _, n) = shape_layers(shape, &doc.images, fonts, (0.2 / zoom).clamp(1e-4, 5.0));
             (owned.iter().map(|(v, i, sh)| (v.as_slice(), i.as_slice(), sh.clone())).collect(), n)
         } else {
             (c.meshes().map(|m| (m.verts.as_slice(), m.indices.as_slice(), mesh_shade(m))).collect(), c.ring_meshes.len())
@@ -2043,29 +2058,37 @@ impl GeoCache {
         if let Some(sh) = &shape.inner_shadow {
             apply_inner_shadow(&mut top, w, h, scale, sh, shape.opacity);
         }
-        for i in 0..w * h {
-            let inv = 1.0 - top[3][i];
-            for ch in 0..4 {
-                planes[ch][i] = top[ch][i] + planes[ch][i] * inv;
-            }
-        }
-        for pl in planes.iter_mut() {
-            gaussian_blur(pl, w, h, sigma * scale);
-        }
-        let px = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let pixels = (0..w * h).map(|i| Color32::from_rgba_premultiplied(px(planes[0][i]), px(planes[1][i]), px(planes[2][i]), px(planes[3][i]))).collect();
-        let img = egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels };
+        mtzd_pixels::raster::over(&mut planes, &top);
+        let area = if shape.blur_keep_edges {
+            mtzd_pixels::raster::blur_colour(&mut planes, w, h, sigma * scale, true);
+            Some(match &c.fill {
+                // Only fills: their own mesh.
+                Some(f) if c.ring_meshes.is_empty() && c.stroke.is_none() && c.stroke_extra.is_empty() && c.extra_meshes.is_empty() => (f.verts.clone(), f.indices.clone()),
+                _ => {
+                    let mut area = group_area(shape, fonts);
+                    if let Some(clip) = &c.clip {
+                        area = crate::boolean::op(&area, clip, crate::boolean::BoolOp::Intersect);
+                    }
+                    tessellate_fill_raw(&geom::polys_to_bez(&area), (0.2 / zoom).clamp(1e-4, 5.0), FillRule::EvenOdd)
+                }
+            })
+        } else {
+            mtzd_pixels::raster::blur_planes(&mut planes, w, h, sigma * scale);
+            None
+        };
+        let img = egui::ColorImage::from_rgba_premultiplied([w, h], &mtzd_pixels::raster::to_rgba8(&planes));
         let tex = load_texture(ctx, format!("blur-{}", shape.id), img, egui::TextureOptions::LINEAR);
-        let id = tex.id();
-        self.blurs.insert(shape.id, ShadowTex { rev: shape.rev, bucket, rect, tex: Some(tex) });
-        Some((id, rect))
+        let t = BlurTex { rev: shape.rev, bucket, rect, tex, area };
+        let mesh = t.mesh(view);
+        self.blurs.insert(shape.id, t);
+        Some(mesh)
     }
 }
 
 /// Fill mesh for one paint over the tessellated fill area.
 fn paint_mesh(shape: &Shape, paint: &Paint, verts: Vec<[f32; 2]>, indices: Vec<u32>, lb: Rect, doc: &Document) -> Option<MeshData> {
     match paint {
-        Paint::Solid(col) => Some(MeshData { uvs: Vec::new(), verts, indices, texture: None, color: col.to_color32(shape.opacity), grad: None }),
+        Paint::Solid(col) => Some(MeshData { uvs: Vec::new(), verts, indices, texture: None, color: col.to_color32(shape.opacity), shade: None }),
         Paint::Gradient(g) => {
             let gs = GradSampler::new(shape, lb, g, shape.opacity);
             let uvs = verts.iter().map(|v| gs.uv(Point::new(v[0] as f64, v[1] as f64))).collect();
@@ -2075,7 +2098,7 @@ fn paint_mesh(shape: &Shape, paint: &Paint, verts: Vec<[f32; 2]>, indices: Vec<u
                 indices,
                 texture: Some(TexKey::Gradient(g.ramp_key(), g.kind)),
                 color: Color32::from_white_alpha((shape.opacity * 255.0).round() as u8),
-                grad: Some(Arc::new(gs)),
+                shade: Some(Shade::Grad(Arc::new(gs))),
             })
         }
         Paint::Image(img) => {
@@ -2083,6 +2106,7 @@ fn paint_mesh(shape: &Shape, paint: &Paint, verts: Vec<[f32; 2]>, indices: Vec<u
             let inv = shape.transform.inverse();
             let (iw, ih) = (asset.width.max(1) as f64, asset.height.max(1) as f64);
             let tiled = img.mode == ImageMode::Tile;
+            let shade = ImageFill::new(shape, img, asset, lb, shape.opacity).map(|f| Shade::Image(Arc::new(f)));
             let uvs = verts
                 .iter()
                 .map(|v| {
@@ -2096,7 +2120,7 @@ fn paint_mesh(shape: &Shape, paint: &Paint, verts: Vec<[f32; 2]>, indices: Vec<u
                     }
                 })
                 .collect();
-            Some(MeshData { verts, uvs, indices, texture: Some(TexKey::Image(img.image, tiled)), color: Color32::from_white_alpha((img.opacity * shape.opacity * 255.0) as u8), grad: None })
+            Some(MeshData { verts, uvs, indices, texture: Some(TexKey::Image(img.image, tiled)), color: Color32::from_white_alpha((img.opacity * shape.opacity * 255.0) as u8), shade })
         }
         // Drawn through the SVG renderer (see `needs_svg`).
     }
@@ -2122,7 +2146,7 @@ fn stroke_mesh(s: &document::Stroke, parts: &[crate::strokes::StrokePart], tol: 
         verts.extend(v);
         indices.extend(i.into_iter().map(|k| k + base));
     }
-    Some(MeshData { verts, uvs: Vec::new(), indices, texture: None, color: s.color.to_color32(opacity), grad: None })
+    Some(MeshData { verts, uvs: Vec::new(), indices, texture: None, color: s.color.to_color32(opacity), shade: None })
 }
 
 /// Colour ramp texture of a gradient (straight alpha).

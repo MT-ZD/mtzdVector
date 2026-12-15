@@ -513,7 +513,7 @@ fn shadow_blur_preserves_mass() {
         }
     }
     let before: f32 = m.iter().sum();
-    render::gaussian_blur(&mut m, w, h, 3.0);
+    mtzd_pixels::raster::gaussian_blur(&mut m, w, h, 3.0);
     let after: f32 = m.iter().sum();
     assert!((before - after).abs() / before < 0.01, "{before} {after}");
     let edge = m[32 * w + 24];
@@ -3865,9 +3865,9 @@ fn fx_pdf_rasterizes_blur_noise_and_shadow() {
     let mut s = Shape::new(ShapeKind::Rect { w: 100.0, h: 100.0, radii: [0.0; 4] });
     s.fill = Some(Paint::Solid(Rgba::from_hex("#FF0000").unwrap()));
     // Blur keeps coverage mass (≈ area × scale²).
-    let plain = render::rasterize_shape(&s, &mut f, 2.0, 4096.0).unwrap();
+    let plain = render::rasterize_shape(&s, &Default::default(), &mut f, 2.0, 4096.0).unwrap();
     s.blur = 20.0;
-    let blurred = render::rasterize_shape(&s, &mut f, 2.0, 4096.0).unwrap();
+    let blurred = render::rasterize_shape(&s, &Default::default(), &mut f, 2.0, 4096.0).unwrap();
     let mass = |r: &render::Raster| r.rgba.chunks(4).map(|p| p[3] as f64 / 255.0).sum::<f64>();
     assert!((mass(&plain) - 40000.0).abs() / 40000.0 < 0.02, "{}", mass(&plain));
     assert!((mass(&blurred) - mass(&plain)).abs() / mass(&plain) < 0.03);
@@ -3875,7 +3875,7 @@ fn fx_pdf_rasterizes_blur_noise_and_shadow() {
     // Noise varies the colour of covered pixels.
     s.blur = 0.0;
     s.noise = 0.5;
-    let noisy = render::rasterize_shape(&s, &mut f, 1.0, 4096.0).unwrap();
+    let noisy = render::rasterize_shape(&s, &Default::default(), &mut f, 1.0, 4096.0).unwrap();
     let reds: std::collections::HashSet<u8> = noisy.rgba.chunks(4).filter(|p| p[3] == 255).map(|p| p[0]).collect();
     assert!(reds.len() > 20, "{}", reds.len());
     // PDF: blur/noise shapes become images; shadows are rasterized under vectors.
@@ -4029,7 +4029,7 @@ fn gradient_math_and_exports() {
     let mut s = Shape::clone(&doc.shapes()[0]);
     s.fill = Some(Paint::Gradient(fade));
     assert!(crate::io::pdf::needs_raster(&s));
-    let ras = crate::render::rasterize_shape(&s, &mut f, 1.0, 4096.0).unwrap();
+    let ras = crate::render::rasterize_shape(&s, &Default::default(), &mut f, 1.0, 4096.0).unwrap();
     let px = |x: usize, y: usize| {
         let i = (y * ras.w + x) * 4;
         [ras.rgba[i], ras.rgba[i + 1], ras.rgba[i + 2], ras.rgba[i + 3]]
@@ -4367,7 +4367,7 @@ fn fx_inner_shadow() {
     s.transform = Affine::translate((50.0, 50.0));
     s.fill = Some(Paint::Solid(Rgba::WHITE));
     s.inner_shadow = Some(Shadow { color: Rgba::BLACK, dx: 0.0, dy: 10.0, blur: 0.0 });
-    let r = render::rasterize_shape(&s, &mut f, 1.0, 4096.0).unwrap();
+    let r = render::rasterize_shape(&s, &Default::default(), &mut f, 1.0, 4096.0).unwrap();
     let px = |x: f64, y: f64| {
         let (i, j) = (((x - r.rect.x0) * r.w as f64 / r.rect.width()) as usize, ((y - r.rect.y0) * r.h as f64 / r.rect.height()) as usize);
         let k = (j * r.w + i) * 4;

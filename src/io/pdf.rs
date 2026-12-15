@@ -419,12 +419,13 @@ pub fn export_pdf(pages: &[Document], fonts: &mut FontManager, opts: &PdfOptions
             let (mut w, mut h) = (asset.width, asset.height);
             let share = keep.get(&f.image).copied().unwrap_or(1.0);
             // A small excess isn't worth a resampling pass.
-            let smaller = (share < 0.9).then(|| image::RgbaImage::from_raw(w, h, rgba.to_vec())).flatten().map(|img| {
+            let smaller = (share < 0.9).then(|| {
+                let (ow, oh) = (w, h);
                 w = ((w as f64 * share).ceil() as u32).max(1);
                 h = ((h as f64 * share).ceil() as u32).max(1);
-                image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+                mtzd_pixels::reduce(rgba, ow, oh, w, h)
             });
-            let pixels: &[u8] = smaller.as_ref().map_or(&rgba[..], |i| i.as_raw());
+            let pixels: &[u8] = smaller.as_deref().unwrap_or(&rgba[..]);
             write_rgba(&mut pdf, r, mask_ref, pixels, w as usize, h as usize, conv, opts.settings.jpeg_quality);
             image_refs.insert(f.image, (r, name));
         }
@@ -442,7 +443,7 @@ pub fn export_pdf(pages: &[Document], fonts: &mut FontManager, opts: &PdfOptions
             // Masks: drawn by the SVG renderer.
             render::svg_paint::rasterize_shape_svg(s, doc, fonts, fx_scale, EFFECT_MAX_PX)
         } else if full {
-            render::rasterize_shape(s, fonts, fx_scale, EFFECT_MAX_PX)
+            render::rasterize_shape(s, &doc.images, fonts, fx_scale, EFFECT_MAX_PX)
         } else if s.shadow.is_some() {
             render::rasterize_shadow(s, fonts, fx_scale, EFFECT_MAX_PX)
         } else {

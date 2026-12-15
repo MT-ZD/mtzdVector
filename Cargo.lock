@@ -2030,6 +2030,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtzd-pixels"
+version = "0.1.0"
+dependencies = [
+ "image",
+]
+
+[[package]]
 name = "mtzd-ruida"
 version = "0.1.0"
 dependencies = [
@@ -2057,6 +2064,7 @@ dependencies = [
  "lopdf",
  "lyon_tessellation",
  "moxcms",
+ "mtzd-pixels",
  "mtzd-ruida",
  "mtzd-webm",
  "pdf-writer",

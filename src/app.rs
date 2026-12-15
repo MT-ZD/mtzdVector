@@ -456,6 +456,7 @@ pub struct StyleClip {
     pub shadow: Option<crate::document::Shadow>,
     pub inner_shadow: Option<crate::document::Shadow>,
     pub blur: f64,
+    pub blur_keep_edges: bool,
     pub noise: f32,
     pub outlines: Vec<crate::document::OutlineStep>,
     pub extrude: Option<crate::document::Extrude>,
