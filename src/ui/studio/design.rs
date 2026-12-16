@@ -828,7 +828,7 @@ fn tool_section(app: &mut App, ui: &mut Ui) {
 }
 
 /// Name and type of the selection with its conversion actions.
-fn object_header(app: &mut App, ui: &mut Ui) {
+pub fn object_header(app: &mut App, ui: &mut Ui) {
     let Some(first) = app.doc.get(app.selection[0]).cloned() else { return };
     let n = app.selection.len();
     ui.horizontal(|ui| {
@@ -875,9 +875,11 @@ fn object_header(app: &mut App, ui: &mut Ui) {
                 };
                 let (glyph, comp) = glyph;
                 ui.label(RichText::new(glyph).size(14.0).color(if comp { theme::COMPONENT } else { TEXT_DIM }));
-                ui.add(egui::Label::new(RichText::new(name).size(theme::FONT_LG).strong()).truncate().selectable(false));
-                if !kind.is_empty() && kind != first.name {
-                    ui.label(RichText::new(kind).size(theme::FONT_SM).color(TEXT_FAINT));
+                let kind = (!kind.is_empty() && kind != first.name).then(|| egui::WidgetText::from(RichText::new(kind).size(theme::FONT_SM).color(TEXT_FAINT)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body));
+                let name = egui::Label::new(RichText::new(name).size(theme::FONT_LG).strong()).selectable(false);
+                widgets::label_before(ui, kind.as_ref().map_or(0.0, |k| k.size().x), name);
+                if let Some(kind) = kind {
+                    ui.label(kind);
                 }
             });
         });
@@ -918,7 +920,7 @@ pub fn paint_row(app: &mut App, ui: &mut Ui, key: &str, paint: WellPaint, label:
                 }
                 let text = RichText::new(label).size(theme::FONT_MD);
                 let text = if label.starts_with('#') { text.monospace() } else { text };
-                let l = ui.add(egui::Label::new(text).truncate().selectable(false).sense(Sense::click()));
+                let l = widgets::label_before(ui, 18.0, egui::Label::new(text).selectable(false).sense(Sense::click()));
                 toggle = r.clicked() || l.clicked();
                 for resp in [&r, &l] {
                     resp.context_menu(|ui| action = well_menu(ui, clip.as_ref()));
@@ -1187,7 +1189,7 @@ fn key_picker(app: &mut App, ui: &mut Ui, color: crate::document::Rgba, linked: 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new(icon::LINK).size(12.0).color(ACCENT));
-            ui.add(egui::Label::new(RichText::new(&k.name).size(theme::FONT_SM).color(theme::TEXT)).truncate());
+            widgets::label_before(ui, 18.0, egui::Label::new(RichText::new(&k.name).size(theme::FONT_SM).color(theme::TEXT)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::tip(widgets::mini_icon(ui, icon::LINK_BREAK, TEXT_DIM), "Unlink from the key (keeps the colour)", None).clicked() {
                     out = Some(KeyPick::Unlink);

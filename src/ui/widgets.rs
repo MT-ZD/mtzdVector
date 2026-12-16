@@ -134,6 +134,18 @@ pub fn icon_button_sized(ui: &mut Ui, glyph: &str, enabled: bool, selected: bool
     resp
 }
 
+/// A one-line label cut short to leave `reserve` points for what follows it
+/// in the row (a plain truncated label takes everything that's left, and
+/// the rest of the row then widens the whole panel).
+pub fn label_before(ui: &mut Ui, reserve: f32, label: egui::Label) -> Response {
+    let w = (ui.available_width() - reserve - ui.spacing().item_spacing.x).max(0.0);
+    ui.scope(|ui| {
+        ui.set_max_width(w);
+        ui.add(label.truncate())
+    })
+    .inner
+}
+
 /// Small icon button used inline in rows (eye, lock, add, remove…).
 pub fn mini_icon(ui: &mut Ui, glyph: &str, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());

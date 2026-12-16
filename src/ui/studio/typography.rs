@@ -617,7 +617,7 @@ fn thread_row(app: &mut App, ui: &mut Ui, td: &mut TextData) {
             }
             text.push_str(&format!("flows into “{n}”"));
         }
-        ui.add(egui::Label::new(RichText::new(text).size(theme::FONT_SM).color(TEXT_DIM)).truncate());
+        widgets::label_before(ui, if next.is_some() { 18.0 } else { 0.0 }, egui::Label::new(RichText::new(text).size(theme::FONT_SM).color(TEXT_DIM)));
         if next.is_some() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::tip(widgets::mini_icon(ui, icon::LINK_BREAK, TEXT_DIM), "Unlink the next frame", None).clicked() {

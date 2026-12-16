@@ -2490,6 +2490,31 @@ mod app_tests {
         assert!(app.selection_png(2.0, 8000.0).is_err());
     }
 
+    /// Long names are cut short; they used to widen the Design panel, so the
+    /// "+" buttons on its right (add fill, effect…) were out of sight.
+    #[test]
+    fn long_names_fit_the_design_panel() {
+        use crate::ui::studio::design::{object_header, paint_row};
+        use crate::ui::widgets::WellPaint;
+        let ctx = egui::Context::default();
+        crate::ui::theme::setup(&ctx);
+        let mut app = App::new(ctx.clone(), None);
+        let long = "WhatsApp Image 2026-12-16 at 11.03.54 ".repeat(3);
+        let mut s = Shape::new(ShapeKind::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] });
+        s.name = long.clone();
+        app.selection = vec![app.doc.add_shape(s)];
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(260.0);
+                let used = ui.vertical(|ui| object_header(&mut app, ui)).response.rect.width();
+                assert!(used <= 261.0, "header: {used}");
+                let used = ui.vertical(|ui| paint_row(&mut app, ui, "fill", WellPaint::Solid(Rgba::WHITE), &long, |_| {})).response.rect.width();
+                assert!(used <= 261.0, "paint row: {used}");
+            });
+            out.textures_delta.clear();
+        }
+    }
+
     #[test]
     fn colour_wells_copy_and_paste() {
         use crate::document::{Gradient, GradientKind, Paint, Rgba};
