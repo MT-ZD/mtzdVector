@@ -6,6 +6,7 @@ pub mod eps;
 pub mod export;
 pub mod lottie;
 pub mod native;
+pub mod nef;
 pub mod pdf;
 pub mod pdf_text;
 pub mod svg;
@@ -15,7 +16,7 @@ use std::path::Path;
 
 use kurbo::{Affine, BezPath, PathEl};
 
-use crate::document::{Document, Shape};
+use crate::document::{Document, ImageAsset, Shape};
 use crate::fonts::FontManager;
 use crate::render;
 
@@ -221,6 +222,22 @@ pub fn format_of(path: &Path) -> Option<Format> {
         "json" | "lottie" => Format::Lottie,
         _ => return None,
     })
+}
+
+/// Image files that can be placed or used as a fill.
+pub const IMAGE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "nef"];
+
+pub fn is_image(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Load an image file, with a note for the user if there is something to
+/// know about the result.
+pub fn load_image(path: &Path) -> Result<(ImageAsset, Option<String>), String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let nef = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nef"));
+    let (data, note) = if nef { nef::to_jpeg(&data)? } else { (data, None) };
+    Ok((ImageAsset::from_encoded(data)?, note))
 }
 
 /// Illustrator files from before CS (and some saved without PDF

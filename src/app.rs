@@ -1337,19 +1337,21 @@ impl App {
 
     /// Place a vector file or image into the current document.
     pub fn place_path(&mut self, path: &std::path::Path, at: Option<Point>) {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        match ext.as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => match std::fs::read(path).map_err(|e| e.to_string()).and_then(ImageAsset::from_encoded) {
-                Ok(asset) => {
+        match io::is_image(path) {
+            true => match io::load_image(path) {
+                Ok((asset, note)) => {
                     self.checkpoint("");
                     let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or("Image".into());
                     let at = at.unwrap_or(self.active().rect().center());
                     let id = self.add_image_shape(asset, &name, at);
                     self.selection = vec![id];
+                    if let Some(note) = note {
+                        self.notify(note);
+                    }
                 }
                 Err(e) => self.notify(format!("Could not load image: {e}")),
             },
-            _ => match io::open(path, &mut self.fonts) {
+            false => match io::open(path, &mut self.fonts) {
                 Ok(mut src) => {
                     self.checkpoint("");
                     // An animation: the timeline comes along (if this document
@@ -1455,7 +1457,7 @@ impl App {
 
     pub fn place_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("Vector & images", &["svg", "pdf", "ai", "eps", "json", "lottie", "png", "jpg", "jpeg", "webp", "gif", "bmp"])
+            .add_filter("Vector & images", &[&["svg", "pdf", "ai", "eps", "json", "lottie"][..], &io::IMAGE_EXTS].concat())
             .pick_file()
         {
             self.place_path(&p, None);

@@ -251,9 +251,12 @@ fn paint_body(app: &mut App, ui: &mut Ui, slot: &mut Option<Paint>, key: Option<
 impl App {
     /// Ask for an image; a fill using it (keeping the mode of `current`).
     pub fn pick_image(&mut self, current: Option<&Paint>) -> Option<Paint> {
-        let path = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_file()?;
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(crate::document::ImageAsset::from_encoded) {
-            Ok(asset) => {
+        let path = rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file()?;
+        match crate::io::load_image(&path) {
+            Ok((asset, note)) => {
+                if let Some(note) = note {
+                    self.notify(note);
+                }
                 let img = self.doc.add_image(asset);
                 let (mode, scale, opacity) = match current {
                     Some(Paint::Image(f)) => (f.mode, f.scale, f.opacity),

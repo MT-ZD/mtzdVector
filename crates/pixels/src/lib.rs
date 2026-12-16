@@ -118,6 +118,16 @@ pub fn plain_jpeg(data: &[u8]) -> bool {
     matches!(d.original_color_type(), ExtendedColorType::Rgb8 | ExtendedColorType::L8) && d.orientation().is_ok_and(|o| o == image::metadata::Orientation::NoTransforms)
 }
 
+/// A JPEG turned upright, given its EXIF orientation (1..=8).
+pub fn turn_jpeg(data: &[u8], orientation: u8) -> Option<Vec<u8>> {
+    let mut img = image::load_from_memory_with_format(data, image::ImageFormat::Jpeg).ok()?;
+    img.apply_orientation(image::metadata::Orientation::from_exif(orientation)?);
+    let img = img.into_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).write_image(&img, img.width(), img.height(), ExtendedColorType::Rgb8).ok()?;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

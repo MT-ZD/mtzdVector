@@ -649,3 +649,57 @@ fn blur_can_keep_edges() {
     let json = serde_json::to_string(&s).unwrap();
     assert!(serde_json::from_str::<Shape>(&json).unwrap().blur_keep_edges);
 }
+
+/// A minimal NEF: a directory with the orientation and a sub-directory
+/// holding a JPEG, red on its left half and blue on its right.
+fn tiny_nef(orientation: u16) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(64, 32, |x, _| if x < 32 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) });
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let mut d = b"II*\0\x08\0\0\0".to_vec();
+    let dir = |d: &mut Vec<u8>, entries: &[(u16, u16, u32)]| {
+        d.extend((entries.len() as u16).to_le_bytes());
+        for (tag, kind, v) in entries {
+            d.extend(tag.to_le_bytes());
+            d.extend(kind.to_le_bytes());
+            d.extend(1u32.to_le_bytes());
+            d.extend(v.to_le_bytes());
+        }
+        d.extend(0u32.to_le_bytes());
+    };
+    dir(&mut d, &[(0x0112, 3, orientation as u32), (0x014A, 4, 38)]);
+    assert_eq!(d.len(), 38);
+    dir(&mut d, &[(0x0201, 4, 68), (0x0202, 4, jpeg.len() as u32)]);
+    assert_eq!(d.len(), 68);
+    d.extend(jpeg);
+    d
+}
+
+#[test]
+fn nef_photos_import_upright() {
+    let dir = std::env::temp_dir().join(format!("mtzd-nef-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("DSC_0001.NEF");
+    let mut app = crate::app::App::new(egui::Context::default(), None);
+    // Orientation → size, and whether the first pixel is the red end.
+    for (o, size, red_first) in [(1, (64, 32), true), (3, (64, 32), false), (6, (32, 64), true), (8, (32, 64), false)] {
+        std::fs::write(&path, tiny_nef(o)).unwrap();
+        app.place_path(&path, None);
+        let Some(Paint::Image(f)) = app.doc.get(app.selection[0]).unwrap().fill.clone() else { panic!() };
+        assert_eq!(app.doc.get(app.selection[0]).unwrap().name, "DSC_0001");
+        let a = &app.doc.images[&f.image];
+        assert_eq!((a.width, a.height), size, "{o}");
+        assert!(a.encoded.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(a.rgba.as_ref().unwrap()[0] > 200, red_first, "{o}");
+    }
+    // Damaged files are refused without a crash.
+    let good = tiny_nef(6);
+    for n in 0..good.len().min(200) {
+        std::fs::write(&path, &good[..n]).unwrap();
+        assert!(crate::io::load_image(&path).is_err());
+        let mut bad = good.clone();
+        bad[n] ^= 0xFF;
+        let _ = crate::io::nef::to_jpeg(&bad);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

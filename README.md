@@ -34,7 +34,7 @@
 - **Stay editable:** warps, blends, booleans, outlines and auto layout remain live until you expand them.
 - **Design systems:** components with variants, overrides and shared libraries, plus auto layout and constraints.
 - **Print-ready output:** CMYK PDF through ICC profiles, spot colours, bleed, crop marks and PDF/X-4.
-- **Open almost anything:** SVG, PDF, Illustrator, EPS and images in; PNG, JPG, WebP, AVIF, SVG, PDF, EPS and DXF out.
+- **Open almost anything:** SVG, PDF, Illustrator, EPS and images (also Nikon NEF photos) in; PNG, JPG, WebP, AVIF, SVG, PDF, EPS and DXF out.
 - **Feels native on Linux:** Wayland pen pressure, file manager thumbnails, a Flatpak and a headless batch exporter.
 
 ## Installation

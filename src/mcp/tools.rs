@@ -495,7 +495,7 @@ pub fn list() -> Vec<Value> {
             "Change one artboard (default: the active one): position, size, background (null: transparent), name, clip. One undo step.",
             obj(json!({"id": {"type": "integer"}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}, "background": color, "name": {"type": "string"}, "clip": {"type": "boolean"}, "full_state": full}), &[]),
         ),
-        tool("place_file", "Place a file (vector or image) into the document. Answers with what was created.", obj(json!({"path": {"type": "string"}, "at": {"type": "array", "items": {"type": "number"}, "description": "[x, y] centre"}, "full_state": full}), &["path"])),
+        tool("place_file", "Place a file (vector or image, also a Nikon NEF photo) into the document. Answers with what was created.", obj(json!({"path": {"type": "string"}, "at": {"type": "array", "items": {"type": "number"}, "description": "[x, y] centre"}, "full_state": full}), &["path"])),
         tool("save", "Save the document (.mvec). `path` is needed if it was never saved.", obj(json!({"path": {"type": "string"}}), &[])),
         tool(
             "export",
